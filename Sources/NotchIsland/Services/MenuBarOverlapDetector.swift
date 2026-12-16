@@ -53,6 +53,10 @@ final class MenuBarOverlapDetector {
     func requestAccessibilityPermission() {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         hasAccessibilityPermission = AXIsProcessTrustedWithOptions(opts)
+        if !hasAccessibilityPermission,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
         recheckFrontmostApp()
     }
 
