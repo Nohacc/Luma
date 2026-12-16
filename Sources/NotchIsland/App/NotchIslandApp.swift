@@ -1,0 +1,93 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct NotchIslandMain {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupStatusBarMenu()
+        _ = MediaMonitor.shared
+        _ = ExamStore.shared
+        _ = BatteryMonitor.shared
+        _ = ShelfStore.shared
+        _ = MenuBarOverlapDetector.shared
+        NotchPanelController.shared.start()
+        DropBoxPanelController.shared.start()
+    }
+
+    private func setupStatusBarMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = NSImage(systemSymbolName: "waveform.path.ecg.rectangle", accessibilityDescription: "Luma")
+            button.image?.isTemplate = true
+            button.toolTip = "Luma"
+        }
+
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Mở / Thu gọn Notch", action: #selector(toggleNotch), keyEquivalent: "n")
+        menu.addItem(withTitle: "Mở Drop Box nổi", action: #selector(openDropBox), keyEquivalent: "d")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Nhập lịch thi (.ics)...", action: #selector(importICS), keyEquivalent: "i")
+        menu.addItem(withTitle: "Đồng bộ Apple Calendar", action: #selector(syncCalendar), keyEquivalent: "r")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Cài đặt...", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Thoát Luma", action: #selector(quitApp), keyEquivalent: "q")
+
+        for mi in menu.items {
+            mi.target = self
+        }
+
+        item.menu = menu
+        self.statusItem = item
+    }
+
+    @objc private func toggleNotch() {
+        NotchPanelController.shared.toggleExpandedManually()
+    }
+
+    @objc private func openDropBox() {
+        DropBoxPanelController.shared.showNearTopRightOrLastPosition()
+    }
+
+    @objc private func importICS() {
+        let panel = NSOpenPanel()
+        panel.title = "Chọn file lịch thi (.ics)"
+        panel.allowedContentTypes = [UTType(filenameExtension: "ics") ?? .data]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                _ = ExamStore.shared.importICS(from: url)
+            }
+            NotchPanelController.shared.vm.selectedTab = .exams
+            NotchPanelController.shared.expand()
+        }
+    }
+
+    @objc private func syncCalendar() {
+        ExamStore.shared.syncFromAppleCalendar()
+    }
+
+    @objc private func openSettings() {
+        SettingsWindowController.shared.show()
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+}
