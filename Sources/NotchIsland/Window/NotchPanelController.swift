@@ -379,11 +379,11 @@ final class NotchContainerNSView: NSView {
         targetW = info.size.width
         targetH = info.size.height
         targetCenterOffsetX = info.centerOffsetX
-        // Flush at top edge (0px gap!) so the physical black camera notch merges 100% seamlessly
-        // into the solid black island while bottom corners hug cleanly around the notch!
+        // Flush at top edge (0px gap!) with smooth rounded corners all around (`14pt`)
+        // matching the exact physical notch height!
         targetTopOffset = info.hasPhysicalNotch ? 0 : 6
-        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : (info.hasPhysicalNotch ? 4 : 15))
-        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : (info.hasPhysicalNotch ? 13 : 15))
+        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 15)
+        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 15)
         targetDipDepth = 0
         targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : (info.hasPhysicalNotch ? 0.0 : 0.22))
         // Banner stays sleek deep black like Notchy HUD/Toast; Expanded morphs into translucent Liquid Glass!
@@ -507,27 +507,15 @@ final class NotchContainerNSView: NSView {
         let p = max(0, min(1, curExpandProgress))
         let isBannerVisible = activeSizeProvider?().isBanner ?? false
         let hasCollapsedWings = curW > (currentPhysicalNotchWidth + 6)
-        let isCollapsedNotched = currentHasPhysicalNotch && p < 0.08 && !isBannerVisible
 
-        // On collapsed notched MacBook, use Apple's authentic concave top-shoulder notch silhouette
-        // (top-left & top-right smoothly curve outward into the top display bezel!)
-        let path: CGPath
-        if isCollapsedNotched {
-            path = Self.makeAppleConcaveNotchPath(
-                in: rect,
-                topFlareRadius: 8.5,
-                bottomCornerRadius: max(8, curBotR),
-                closedTop: true
-            )
-        } else {
-            path = Self.makeHuggingNotchPath(
-                in: rect,
-                topCornerRadius: max(6, curTopR),
-                bottomCornerRadius: max(6, curBotR),
-                notchCutoutWidth: currentPhysicalNotchWidth + 6,
-                notchCutoutDepth: max(0, curDipDepth)
-            )
-        }
+        // Smooth 4-corner rounded pill/card silhouette for both collapsed & expanded states
+        let path = Self.makeHuggingNotchPath(
+            in: rect,
+            topCornerRadius: max(6, curTopR),
+            bottomCornerRadius: max(6, curBotR),
+            notchCutoutWidth: currentPhysicalNotchWidth + 6,
+            notchCutoutDepth: max(0, curDipDepth)
+        )
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -547,8 +535,7 @@ final class NotchContainerNSView: NSView {
         let collapsedRimOpacity: CGFloat = {
             if isBannerVisible { return 0.42 }
             if !currentHasPhysicalNotch { return 0.26 }
-            // State 1 Idle Ambient Notch: whisper-thin 1px subtle dark glass contour along shoulders & bottom!
-            return hasCollapsedWings ? 0.24 : 0.0
+            return hasCollapsedWings ? 0.22 : 0.0
         }()
         borderGradientLayer.opacity = Float(max(p, collapsedRimOpacity))
 
@@ -560,34 +547,15 @@ final class NotchContainerNSView: NSView {
             shapeLayer.shadowOpacity = 0
         }
         ambientMaskLayer.path = path
+        borderMaskLayer.path = path
 
-        // On collapsed notched MacBook, trace ONLY the open-top concave-shoulder U contour
-        // so the hairline glass rim & album glow hug the physical notch cleanly without cutting across the top bezel!
-        let rimPath: CGPath
-        if isCollapsedNotched {
-            let insetRect = CGRect(
-                x: rect.minX + 0.65,
-                y: rect.minY + 0.65,
-                width: max(20, rect.width - 1.3),
-                height: max(12, rect.height - 0.65)
-            )
-            rimPath = Self.makeAppleConcaveNotchPath(
-                in: insetRect,
-                topFlareRadius: 8.5,
-                bottomCornerRadius: max(7, curBotR - 0.5),
-                closedTop: false
-            )
-            borderMaskLayer.path = rimPath
-        } else {
-            borderMaskLayer.path = path
-            rimPath = Self.makeClockwiseTopCenterRoundedRect(
-                in: rect.insetBy(dx: 0.8, dy: 0.8),
-                topCornerRadius: max(6, curTopR),
-                bottomCornerRadius: max(6, curBotR)
-            )
-        }
+        let rimPath = Self.makeClockwiseTopCenterRoundedRect(
+            in: rect.insetBy(dx: 0.8, dy: 0.8),
+            topCornerRadius: max(6, curTopR),
+            bottomCornerRadius: max(6, curBotR)
+        )
 
-        // State 2 & 3 (Now Playing): warm album-accent glow rim appears smoothly on BOTH collapsed & expanded!
+        // Warm album-accent glow rim appears smoothly on BOTH collapsed & expanded while playing!
         let glowVisibility: CGFloat = {
             if isBannerVisible { return 0 }
             if !currentHasPhysicalNotch { return max(p, 0.62) }
@@ -601,58 +569,6 @@ final class NotchContainerNSView: NSView {
         contentMaskLayer.path = path
         glassMaskLayer.path = path
         CATransaction.commit()
-    }
-
-    /// Authentic Apple MacBook notch silhouette with smooth outward-flaring concave top shoulders
-    /// merging flush (0px) into the top screen bezel and rounded bottom corners (`AppKit` bottom-left coords).
-    private static func makeAppleConcaveNotchPath(
-        in rect: CGRect,
-        topFlareRadius: CGFloat,
-        bottomCornerRadius: CGFloat,
-        closedTop: Bool
-    ) -> CGPath {
-        let rTop = min(topFlareRadius, rect.height * 0.32)
-        let rBot = min(bottomCornerRadius, rect.height - rTop - 1, rect.width * 0.25)
-        let path = CGMutablePath()
-
-        // Start at top-left concave shoulder tip flush against top bezel (y = rect.maxY)
-        path.move(to: CGPoint(x: rect.minX - rTop, y: rect.maxY))
-        // Concave top-left shoulder curving smoothly down into the left vertical wall
-        path.addArc(
-            tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
-            tangent2End: CGPoint(x: rect.minX, y: rect.maxY - rTop),
-            radius: rTop
-        )
-        // Left vertical edge down to bottom-left curve
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + rBot))
-        // Convex bottom-left corner
-        path.addArc(
-            tangent1End: CGPoint(x: rect.minX, y: rect.minY),
-            tangent2End: CGPoint(x: rect.minX + rBot, y: rect.minY),
-            radius: rBot
-        )
-        // Bottom horizontal edge
-        path.addLine(to: CGPoint(x: rect.maxX - rBot, y: rect.minY))
-        // Convex bottom-right corner
-        path.addArc(
-            tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
-            tangent2End: CGPoint(x: rect.maxX, y: rect.minY + rBot),
-            radius: rBot
-        )
-        // Right vertical edge up to concave top-right shoulder
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - rTop))
-        // Concave top-right shoulder curving smoothly outward into top bezel
-        path.addArc(
-            tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
-            tangent2End: CGPoint(x: rect.maxX + rTop, y: rect.maxY),
-            radius: rTop
-        )
-        path.addLine(to: CGPoint(x: rect.maxX + rTop, y: rect.maxY))
-
-        if closedTop {
-            path.closeSubpath()
-        }
-        return path
     }
 
     /// Clockwise rounded-rect path starting at 12 o'clock (top-center) so `strokeEnd` traces naturally
