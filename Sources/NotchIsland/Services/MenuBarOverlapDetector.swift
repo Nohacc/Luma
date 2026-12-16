@@ -93,9 +93,9 @@ final class MenuBarOverlapDetector {
             if let menuMaxX = Self.measureMenuBarRightEdge(pid: frontApp.processIdentifier) {
                 // Keep at least a 12pt safety gap from the rightmost menu bar item!
                 let availableLeft = notchLeftEdge - menuMaxX - 12
-                if availableLeft >= 44 {
+                if availableLeft >= 54 {
                     applyMode(.full)
-                } else if availableLeft >= 34 {
+                } else if availableLeft >= 40 {
                     applyMode(.compact)
                 } else {
                     applyMode(.hidden)

@@ -102,7 +102,8 @@ struct SettingsView: View {
                 }
 
                 Section("Tính năng") {
-                    Toggle("Hiện sóng nhạc", isOn: $settings.showMediaVisualizer)
+                    Toggle("Hiện sóng nhạc & viền sáng khi phát nhạc", isOn: $settings.showMediaVisualizer)
+                    Toggle("Hiện trạng thái chờ hai bên tai thỏ (Logo & % Pin)", isOn: $settings.showIdleAmbientWings)
                     Toggle("Hiện thanh Âm lượng & Độ sáng trên tai thỏ", isOn: $settings.enableNotchHUD)
                     if settings.enableNotchHUD {
                         HStack {

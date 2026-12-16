@@ -31,12 +31,23 @@ final class NotchViewModel {
     }
 
     var collapsedLeftWingWidth: CGFloat {
-        guard MediaMonitor.shared.state.hasActiveTrack else { return 0 }
-        return MenuBarOverlapDetector.shared.leftWingMode.width
+        let overlapMode = MenuBarOverlapDetector.shared.leftWingMode
+        if MediaMonitor.shared.state.hasActiveTrack {
+            return overlapMode.width
+        }
+        // State 1 (Idle Ambient Notch): symmetric snug wing with Luma emblem + emerald dot
+        // (automatically retracts to 0px in Chrome / long menu bar apps!)
+        guard AppSettings.shared.showIdleAmbientWings else { return 0 }
+        switch overlapMode {
+        case .full: return 50
+        case .compact: return 38
+        case .hidden: return 0
+        }
     }
 
     var collapsedRightWingWidth: CGFloat {
-        let hasWave = MediaMonitor.shared.state.hasActiveTrack && AppSettings.shared.showMediaVisualizer
+        let hasTrack = MediaMonitor.shared.state.hasActiveTrack
+        let hasWave = hasTrack && AppSettings.shared.showMediaVisualizer
         if let exam = ExamStore.shared.upcomingExams.first {
             let text = exam.compactPillText()
             let pillW = max(72, CGFloat(text.count) * 6.8 + 18)
@@ -44,6 +55,9 @@ final class NotchViewModel {
         }
         if hasWave {
             return 38
+        }
+        if !hasTrack && AppSettings.shared.showIdleAmbientWings {
+            return 52
         }
         return 0
     }
@@ -364,10 +378,10 @@ final class NotchContainerNSView: NSView {
         targetH = info.size.height
         targetCenterOffsetX = info.centerOffsetX
         // Flush at top edge (0px gap!) so the physical black camera notch merges 100% seamlessly
-        // into the solid black island while all 4 outer corners stay cleanly rounded!
+        // into the solid black island while bottom corners hug cleanly around the notch!
         targetTopOffset = info.hasPhysicalNotch ? 0 : 6
-        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : (info.hasPhysicalNotch ? 11 : 15))
-        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : (info.hasPhysicalNotch ? 14 : 15))
+        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : (info.hasPhysicalNotch ? 4 : 15))
+        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : (info.hasPhysicalNotch ? 13 : 15))
         targetDipDepth = 0
         targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : (info.hasPhysicalNotch ? 0.0 : 0.22))
         // Banner stays sleek deep black like Notchy HUD/Toast; Expanded morphs into translucent Liquid Glass!
@@ -511,9 +525,17 @@ final class NotchContainerNSView: NSView {
             }
             glass.layer?.opacity = Float(p)
         }
+        let hasCollapsedWings = curW > (currentPhysicalNotchWidth + 6)
+        let isCollapsedNotched = currentHasPhysicalNotch && p < 0.08 && !isBannerVisible
+
         ambientTintLayer.opacity = Float(p * 0.85)
-        let collapsedNonNotchRim: CGFloat = (!currentHasPhysicalNotch && !isBannerVisible) ? 0.26 : 0.0
-        borderGradientLayer.opacity = Float(max(p, max(isBannerVisible ? 0.42 : 0.0, collapsedNonNotchRim)))
+        let collapsedRimOpacity: CGFloat = {
+            if isBannerVisible { return 0.42 }
+            if !currentHasPhysicalNotch { return 0.26 }
+            // State 1 Idle Ambient Notch: whisper-thin 1px subtle dark glass contour along bottom/sides!
+            return hasCollapsedWings ? 0.24 : 0.0
+        }()
+        borderGradientLayer.opacity = Float(max(p, collapsedRimOpacity))
 
         shapeLayer.path = path
         if curShadow > 0.01 {
@@ -523,15 +545,31 @@ final class NotchContainerNSView: NSView {
             shapeLayer.shadowOpacity = 0
         }
         ambientMaskLayer.path = path
-        borderMaskLayer.path = path
-        let rimPath = Self.makeClockwiseTopCenterRoundedRect(
-            in: rect.insetBy(dx: 0.8, dy: 0.8),
-            topCornerRadius: max(6, curTopR),
-            bottomCornerRadius: max(6, curBotR)
-        )
-        let glowVisibility: CGFloat = currentHasPhysicalNotch
-            ? (p > 0.04 ? p : 0)
-            : max(p, isBannerVisible ? 0 : 0.62)
+
+        // On collapsed notched MacBook, trace ONLY the open-top U contour (left -> bottom -> right)
+        // so the hairline glass rim & album glow hug the physical notch cleanly without cutting across the top bezel!
+        let rimPath: CGPath
+        if isCollapsedNotched {
+            rimPath = Self.makeOpenTopNotchRimPath(
+                in: rect.insetBy(dx: 0.75, dy: 0.6),
+                bottomCornerRadius: max(6, curBotR)
+            )
+            borderMaskLayer.path = rimPath
+        } else {
+            borderMaskLayer.path = path
+            rimPath = Self.makeClockwiseTopCenterRoundedRect(
+                in: rect.insetBy(dx: 0.8, dy: 0.8),
+                topCornerRadius: max(6, curTopR),
+                bottomCornerRadius: max(6, curBotR)
+            )
+        }
+
+        // State 2 & 3 (Now Playing): warm album-accent glow rim appears smoothly on BOTH collapsed & expanded!
+        let glowVisibility: CGFloat = {
+            if isBannerVisible { return 0 }
+            if !currentHasPhysicalNotch { return max(p, 0.62) }
+            return max(p, hasCollapsedWings ? 0.72 : 0.0)
+        }()
         let effectiveGlow = Float(curGlowAlpha * glowVisibility)
         progressBorderLayer.path = rimPath
         progressBorderLayer.opacity = effectiveGlow * 0.90
@@ -540,6 +578,32 @@ final class NotchContainerNSView: NSView {
         contentMaskLayer.path = path
         glassMaskLayer.path = path
         CATransaction.commit()
+    }
+
+    /// Open-top U-shaped contour (top-left -> bottom-left curve -> bottom -> bottom-right curve -> top-right)
+    /// so collapsed notched MacBook rims & playback glow merge flush (0px) into the physical display bezel!
+    private static func makeOpenTopNotchRimPath(
+        in rect: CGRect,
+        bottomCornerRadius: CGFloat
+    ) -> CGPath {
+        let r = min(bottomCornerRadius, rect.height * 0.48, rect.width * 0.25)
+        let path = CGMutablePath()
+        // AppKit bottom-left coordinates: maxY is TOP bezel, minY is BOTTOM edge
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY + 0.6))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        path.addArc(
+            tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+            tangent2End: CGPoint(x: rect.minX + r, y: rect.minY),
+            radius: r
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        path.addArc(
+            tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
+            tangent2End: CGPoint(x: rect.maxX, y: rect.minY + r),
+            radius: r
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY + 0.6))
+        return path
     }
 
     /// Clockwise rounded-rect path starting at 12 o'clock (top-center) so `strokeEnd` traces naturally

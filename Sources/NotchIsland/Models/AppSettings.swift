@@ -56,6 +56,12 @@ final class AppSettings {
     var showMediaVisualizer: Bool {
         didSet { defaults.set(showMediaVisualizer, forKey: "showMediaVisualizer") }
     }
+    var showIdleAmbientWings: Bool {
+        didSet {
+            defaults.set(showIdleAmbientWings, forKey: "showIdleAmbientWings")
+            NotchPanelController.shared.refreshNotchShape(animated: true)
+        }
+    }
     var enableYouTubeMonitor: Bool {
         didSet { defaults.set(enableYouTubeMonitor, forKey: "enableYouTubeMonitor") }
     }
@@ -97,6 +103,7 @@ final class AppSettings {
         self.hoverCloseDelayMs = defaults.object(forKey: "hoverCloseDelayMs") as? Double ?? 90.0
         self.hideInFullscreen = defaults.object(forKey: "hideInFullscreen") as? Bool ?? true
         self.showMediaVisualizer = defaults.object(forKey: "showMediaVisualizer") as? Bool ?? true
+        self.showIdleAmbientWings = defaults.object(forKey: "showIdleAmbientWings") as? Bool ?? true
         self.enableYouTubeMonitor = defaults.object(forKey: "enableYouTubeMonitor") as? Bool ?? true
         self.enableFloatingDropBox = defaults.object(forKey: "enableFloatingDropBox") as? Bool ?? true
         self.dropBoxHoldDelaySeconds = defaults.object(forKey: "dropBoxHoldDelaySeconds") as? Double ?? 1.2

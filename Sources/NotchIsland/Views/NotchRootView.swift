@@ -242,27 +242,49 @@ struct NotchRootView: View {
 
     private var notchedCollapsedContent: some View {
         let leftMode = MenuBarOverlapDetector.shared.leftWingMode
-        let showLeftArt = media.state.hasActiveTrack && leftMode != .hidden
-        let showRightWave = media.state.hasActiveTrack && settings.showMediaVisualizer
+        let hasTrack = media.state.hasActiveTrack
+        let showLeftArt = hasTrack && leftMode != .hidden
+        let showLeftIdle = !hasTrack && settings.showIdleAmbientWings && leftMode != .hidden
+        let showRightWave = hasTrack && settings.showMediaVisualizer
+        let showRightIdleBattery = !hasTrack && settings.showIdleAmbientWings && exams.upcomingExams.first == nil
         let upcomingExam = exams.upcomingExams.first
         let leftWingW = vm.collapsedLeftWingWidth
         let rightWingW = vm.collapsedRightWingWidth
 
         return HStack(spacing: 0) {
-            // Left ear: crisp album artwork thumbnail (collapses cleanly to 0px when menu bar reaches the notch!)
-            HStack(spacing: 0) {
+            // Left ear: spinning vinyl album art (playing) OR Luma emblem + emerald dot (idle ambient)
+            // Automatically collapses cleanly to 0px when Chrome / long menu bar reaches the notch!
+            HStack(spacing: 5) {
                 if showLeftArt {
                     miniAlbumThumb
-                        .padding(.leading, vm.hasPhysicalNotch ? 10 : 9)
+                        .padding(.leading, 9)
                         .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                } else if showLeftIdle {
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [Color(red: 0.36, green: 0.72, blue: 1.0), Color(red: 0.64, green: 0.44, blue: 1.0)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                        Circle()
+                            .fill(Color(red: 0.24, green: 0.88, blue: 0.52))
+                            .frame(width: 5.5, height: 5.5)
+                            .shadow(color: Color(red: 0.24, green: 0.88, blue: 0.52).opacity(0.75), radius: 3)
+                    }
+                    .padding(.leading, leftMode == .compact ? 7 : 11)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
                 Spacer(minLength: 0)
             }
             .frame(width: leftWingW)
 
-            Spacer(minLength: vm.hasPhysicalNotch ? vm.physicalNotchWidth : 20)
+            Spacer(minLength: vm.physicalNotchWidth)
 
-            // Right ear: glowing audio equalizer waveform (+ exam countdown pill when upcoming exam exists)
+            // Right ear: glowing 5-bar waveform (playing) OR micro battery ring + % (idle ambient) + exam pill
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
 
@@ -288,9 +310,37 @@ struct NotchRootView: View {
                         accentColor: media.artworkAccentColor
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                } else if showRightIdleBattery {
+                    HStack(spacing: 4.5) {
+                        ZStack {
+                            Circle()
+                                .stroke(Color.white.opacity(0.18), lineWidth: 1.5)
+                            Circle()
+                                .trim(from: 0, to: CGFloat(max(0.04, min(1.0, Double(battery.percentage) / 100.0))))
+                                .stroke(
+                                    battery.percentage <= 20
+                                        ? Color.orange
+                                        : Color(red: 0.24, green: 0.88, blue: 0.52),
+                                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
+                                )
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 12.5, height: 12.5)
+
+                        Text("\(battery.percentage)%")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(
+                                battery.percentage <= 20
+                                    ? Color.orange.opacity(0.95)
+                                    : Color(red: 0.42, green: 0.94, blue: 0.62)
+                            )
+                            .lineLimit(1)
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
             }
-            .padding(.trailing, rightWingW > 0 ? (vm.hasPhysicalNotch ? 11 : 9) : 0)
+            .padding(.trailing, rightWingW > 0 ? 10 : 0)
             .frame(width: rightWingW)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
