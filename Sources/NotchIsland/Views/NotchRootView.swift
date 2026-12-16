@@ -336,6 +336,7 @@ struct NotchRootView: View {
                                     : Color(red: 0.42, green: 0.94, blue: 0.62)
                             )
                             .lineLimit(1)
+                            .fixedSize()
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }

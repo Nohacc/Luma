@@ -57,7 +57,7 @@ final class NotchViewModel {
             return 38
         }
         if !hasTrack && AppSettings.shared.showIdleAmbientWings {
-            return 52
+            return 64
         }
         return 0
     }
