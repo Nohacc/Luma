@@ -110,9 +110,9 @@ final class NotchViewModel {
 
     var collapsedHeight: CGFloat {
         if hasPhysicalNotch {
-            // Match the MacBook's REAL physical camera notch height (e.g. 37–38pt on Air M4)
-            // so the bottom contour hugs 100% flush with zero step below the camera!
-            return max(32, ceil(physicalNotchHeight))
+            // Extend 3.5pt past the physical camera housing so the bottom glowing contour
+            // wraps cleanly and continuously UNDER the physical notch without ever being clipped by the camera!
+            return max(35.5, ceil(physicalNotchHeight) + 3.5)
         }
         return MediaMonitor.shared.state.hasActiveTrack ? 30 : 28
     }
@@ -379,11 +379,11 @@ final class NotchContainerNSView: NSView {
         targetW = info.size.width
         targetH = info.size.height
         targetCenterOffsetX = info.centerOffsetX
-        // Flush at top edge (0px gap!) with smooth rounded corners all around (`14pt`)
-        // matching the exact physical notch height!
+        // Flush at top edge (0px gap!) with smooth rounded pill corners (`17pt`)
+        // wrapping cleanly around both ears and continuously beneath the physical camera!
         targetTopOffset = info.hasPhysicalNotch ? 0 : 6
-        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 15)
-        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 15)
+        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 17)
+        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 17)
         targetDipDepth = 0
         targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : (info.hasPhysicalNotch ? 0.0 : 0.22))
         // Banner stays sleek deep black like Notchy HUD/Toast; Expanded morphs into translucent Liquid Glass!
@@ -550,9 +550,9 @@ final class NotchContainerNSView: NSView {
         borderMaskLayer.path = path
 
         let rimPath = Self.makeClockwiseTopCenterRoundedRect(
-            in: rect.insetBy(dx: 0.8, dy: 0.8),
-            topCornerRadius: max(6, curTopR),
-            bottomCornerRadius: max(6, curBotR)
+            in: rect.insetBy(dx: 0.9, dy: 0.9),
+            topCornerRadius: max(6, curTopR - 0.5),
+            bottomCornerRadius: max(6, curBotR - 0.5)
         )
 
         // Warm album-accent glow rim appears smoothly on BOTH collapsed & expanded while playing!
