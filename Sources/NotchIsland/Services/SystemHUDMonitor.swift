@@ -201,10 +201,13 @@ final class SystemHUDMonitor {
     private func installInterceptEventTap() {
         guard eventTap == nil else { return }
 
-        // NX_SYSDEFINED (14) for hardware Volume/Brightness keys + keyDown for Space Play/Pause
+        // NX_SYSDEFINED (14) for hardware Volume/Brightness keys
+        // + keyDown for Space / Left / Right media shortcuts
+        // + otherMouseDown for mouse Back/Forward side buttons (button 3 / button 4)
         let sysDefinedMask: CGEventMask = 1 << 14
         let keyDownMask: CGEventMask = 1 << CGEventType.keyDown.rawValue
-        let mask = sysDefinedMask | keyDownMask
+        let otherMouseMask: CGEventMask = 1 << CGEventType.otherMouseDown.rawValue
+        let mask = sysDefinedMask | keyDownMask | otherMouseMask
 
         let callback: CGEventTapCallBack = { _, type, event, _ in
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -224,6 +227,14 @@ final class SystemHUDMonitor {
                 return swallow ? nil : Unmanaged.passUnretained(event)
             }
 
+            if type == .otherMouseDown {
+                let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
+                let swallow = MainActor.assumeIsolated {
+                    SystemHUDMonitor.shared.handleOtherMouseTap(buttonNumber: buttonNumber)
+                }
+                return swallow ? nil : Unmanaged.passUnretained(event)
+            }
+
             if type.rawValue == 14 {
                 guard let nsEvent = NSEvent(cgEvent: event), nsEvent.subtype.rawValue == 8 else {
                     return Unmanaged.passUnretained(event)
@@ -239,15 +250,27 @@ final class SystemHUDMonitor {
             return Unmanaged.passUnretained(event)
         }
 
-        guard let tap = CGEvent.tapCreate(
+        // CRITICAL: Must use `.cghidEventTap` (BEFORE WindowServer / BezelServices / ControlCenter!)
+        // so macOS 26 Tahoe's top-right Volume/Brightness pill NEVER receives the hardware keypress!
+        let createdTap = CGEvent.tapCreate(
+            tap: .cghidEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: nil
+        ) ?? CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: mask,
             callback: callback,
             userInfo: nil
-        ) else {
+        )
+
+        guard let tap = createdTap else {
             isInterceptTapActive = false
+            NSLog("[Luma HUD] CGEventTap unavailable (AXIsProcessTrusted=%@)", AXIsProcessTrusted() ? "true" : "false")
             return
         }
 
@@ -258,6 +281,7 @@ final class SystemHUDMonitor {
         self.eventTap = tap
         self.eventTapRunLoopSource = source
         self.isInterceptTapActive = true
+        NSLog("[Luma HUD] CGEventTap active on cghidEventTap")
     }
 
     private func reenableEventTap() {
@@ -267,17 +291,47 @@ final class SystemHUDMonitor {
         }
     }
 
+    private func handleOtherMouseTap(buttonNumber: Int64) -> Bool {
+        // Mouse Back (button 3) / Forward (button 4) -> Previous / Next track when Lock Screen or Dynamic Island is open!
+        guard buttonNumber == 3 || buttonNumber == 4,
+              MediaMonitor.shared.state.hasActiveTrack else {
+            return false
+        }
+        let inLockScreen = LockScreenPanelController.shared.isPresented
+        let inNotch = NotchPanelController.shared.isPointerInsideExpandedNotch()
+        guard inLockScreen || inNotch else { return false }
+
+        if buttonNumber == 3 {
+            MediaMonitor.shared.previousTrack()
+        } else {
+            MediaMonitor.shared.nextTrack()
+        }
+        return true
+    }
+
     private func handleKeyDownTap(keyCode: Int64, isRepeat: Bool, flagsRaw: UInt64) -> Bool {
-        // Spacebar -> Play/Pause when Lock Screen or Dynamic Island is open!
+        // Space (49) -> Play/Pause, Left (123) -> Previous track, Right (124) -> Next track
+        guard !isRepeat else { return false }
         let flags = CGEventFlags(rawValue: flagsRaw)
         let blockedMods: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
-        if keyCode == 49 && !isRepeat && flags.intersection(blockedMods).isEmpty {
+        guard flags.intersection(blockedMods).isEmpty else { return false }
+
+        if keyCode == 49 {
             if LockScreenPanelController.shared.isPresented {
                 triggerSpacePlayPauseDebounced()
                 return true
             }
             if NotchPanelController.shared.shouldHandleSpaceForMedia() {
                 triggerSpacePlayPauseDebounced()
+                return true
+            }
+        } else if keyCode == 123 || keyCode == 124 {
+            if NotchPanelController.shared.shouldHandleSpaceForMedia() {
+                if keyCode == 123 {
+                    MediaMonitor.shared.previousTrack()
+                } else {
+                    MediaMonitor.shared.nextTrack()
+                }
                 return true
             }
         }

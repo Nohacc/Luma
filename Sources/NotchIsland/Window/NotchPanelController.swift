@@ -725,7 +725,14 @@ final class NotchPanelController {
         containerView?.isAnimating ?? false
     }
 
-    /// Returns true when pressing Spacebar should toggle music Play/Pause while Dynamic Island is open,
+    func isPointerInsideExpandedNotch() -> Bool {
+        guard vm.isExpanded, let panel, let container = containerView else { return false }
+        let localRect = container.activeRect(paddingX: 10, paddingY: 10)
+        let screenRect = panel.convertToScreen(localRect)
+        return screenRect.contains(NSEvent.mouseLocation)
+    }
+
+    /// Returns true when keyboard media shortcuts (`Space`, `←`, `→`) should control music while Dynamic Island is open,
     /// without interfering with Clipboard search typing, Quick Look file preview, or typing in apps behind a pinned island!
     func shouldHandleSpaceForMedia() -> Bool {
         guard vm.isExpanded,
@@ -735,7 +742,7 @@ final class NotchPanelController {
             return false
         }
 
-        // If hovering Drop Box with items, let Quick Look handle Space
+        // If hovering Drop Box with items, let Quick Look handle Space / arrows
         let mouse = NSEvent.mouseLocation
         if DropBoxPanelController.shared.state.isVisible,
            let dropFrame = DropBoxPanelController.shared.dropBoxWindow?.frame,
@@ -743,18 +750,15 @@ final class NotchPanelController {
             return false
         }
 
-        // If hovering a file card in Shelf tab (`Tệp`), let Quick Look handle Space
+        // If hovering a file card in Shelf tab (`Tệp`), let Quick Look handle Space / arrows
         if vm.selectedTab == .shelf && !ShelfStore.shared.items.isEmpty && ShelfStore.shared.hoveredItemID != nil {
             return false
         }
 
-        // When pinned, only intercept Space if pointer is actually over the Dynamic Island
-        // so user can still type spaces freely in Chrome/VSCode below a pinned island!
+        // When pinned, only intercept keyboard shortcuts if pointer is actually over the Dynamic Island
+        // so user can still type freely in Chrome/VSCode below a pinned island!
         if vm.isPinned {
-            guard let panel, let container = containerView else { return false }
-            let localRect = container.activeRect(paddingX: 10, paddingY: 10)
-            let screenRect = panel.convertToScreen(localRect)
-            return screenRect.contains(mouse)
+            return isPointerInsideExpandedNotch()
         }
 
         return true
