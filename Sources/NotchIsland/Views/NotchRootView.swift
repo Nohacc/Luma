@@ -110,7 +110,137 @@ struct NotchRootView: View {
 
     // MARK: - Collapsed State
 
+    @ViewBuilder
     private var collapsedContent: some View {
+        if vm.hasPhysicalNotch {
+            notchedCollapsedContent
+        } else {
+            nonNotchedCollapsedContent
+        }
+    }
+
+    /// Non-notched displays (MacBook Air M1, iMac, external monitors):
+    /// - Idle: sleek floating capsule (164×28) with Luma wave emblem + live clock · battery % + micro battery ring
+    /// - Now Playing: floating capsule (264×30) with spinning vinyl left + Title · Artist center + 5-bar waveform right
+    private var nonNotchedCollapsedContent: some View {
+        let upcomingExam = exams.upcomingExams.first
+
+        return Group {
+            if media.state.hasActiveTrack {
+                HStack(spacing: 8) {
+                    miniAlbumThumb
+
+                    HStack(spacing: 5) {
+                        Text(media.state.title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+
+                        if !media.state.subtitle.isEmpty {
+                            Text(media.state.subtitle)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.52))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+
+                    if let exam = upcomingExam {
+                        let urgency = exam.urgency()
+                        Text(exam.compactPillText())
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(urgency.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(urgency.accentColor.opacity(0.16), in: Capsule())
+                            .lineLimit(1)
+                    }
+
+                    if settings.showMediaVisualizer {
+                        AudioWaveformView(
+                            isPlaying: media.state.isPlaying && !vm.isExpanded,
+                            barCount: 5,
+                            maxHeight: 14,
+                            barWidth: 2.2,
+                            spacing: 2.2,
+                            accentColor: media.artworkAccentColor
+                        )
+                    }
+                }
+                .padding(.leading, 5)
+                .padding(.trailing, 10)
+            } else {
+                HStack(spacing: 7) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Color(red: 0.36, green: 0.72, blue: 1.0), Color(red: 0.64, green: 0.44, blue: 1.0)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+
+                    Circle()
+                        .fill(Color(red: 0.24, green: 0.88, blue: 0.52))
+                        .frame(width: 5, height: 5)
+                        .shadow(color: Color(red: 0.24, green: 0.88, blue: 0.52).opacity(0.75), radius: 3)
+
+                    Spacer(minLength: 0)
+
+                    if let exam = upcomingExam {
+                        let urgency = exam.urgency()
+                        Text("\(exam.courseCode) · \(exam.compactPillText())")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(urgency.accentColor)
+                            .lineLimit(1)
+                    } else {
+                        TimelineView(.everyMinute) { timeline in
+                            HStack(spacing: 5) {
+                                Text(Self.compactClockText(timeline.date))
+                                    .foregroundStyle(.white.opacity(0.95))
+                                Text("·")
+                                    .foregroundStyle(.white.opacity(0.38))
+                                Text("\(battery.percentage)%")
+                                    .foregroundStyle(.white.opacity(0.86))
+                            }
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+
+                    // Micro circular battery indicator ring
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.18), lineWidth: 1.6)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(max(0.04, min(1.0, Double(battery.percentage) / 100.0))))
+                            .stroke(
+                                battery.isCharging
+                                    ? Color(red: 0.24, green: 0.88, blue: 0.52)
+                                    : (battery.percentage <= 20 ? Color.orange : Color.white.opacity(0.92)),
+                                style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 13.5, height: 13.5)
+                }
+                .padding(.horizontal, 11)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private static func compactClockText(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt.string(from: date)
+    }
+
+    private var notchedCollapsedContent: some View {
         let leftMode = MenuBarOverlapDetector.shared.leftWingMode
         let showLeftArt = media.state.hasActiveTrack && leftMode != .hidden
         let showRightWave = media.state.hasActiveTrack && settings.showMediaVisualizer

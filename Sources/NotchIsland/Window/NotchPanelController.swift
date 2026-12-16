@@ -49,7 +49,17 @@ final class NotchViewModel {
     }
 
     var collapsedWidth: CGFloat {
-        let base = hasPhysicalNotch ? physicalNotchWidth : 156
+        if !hasPhysicalNotch {
+            // Non-notched displays (MacBook Air M1, iMac, external displays):
+            // Floating iPhone-style Dynamic Island pill with ambient info or compact track title!
+            if MediaMonitor.shared.state.hasActiveTrack {
+                let hasExam = ExamStore.shared.upcomingExams.first != nil
+                return hasExam ? 316 : 264
+            }
+            return ExamStore.shared.upcomingExams.first != nil ? 200 : 164
+        }
+
+        let base = physicalNotchWidth
         let left = collapsedLeftWingWidth
         let right = collapsedRightWingWidth
         if left == 0 && right == 0 {
@@ -63,7 +73,8 @@ final class NotchViewModel {
     }
 
     var collapsedCenterOffsetX: CGFloat {
-        (collapsedRightWingWidth - collapsedLeftWingWidth) * 0.5
+        guard hasPhysicalNotch else { return 0 }
+        return (collapsedRightWingWidth - collapsedLeftWingWidth) * 0.5
     }
 
     var hasTransientBanner: Bool {
@@ -84,7 +95,10 @@ final class NotchViewModel {
     }
 
     var collapsedHeight: CGFloat {
-        hasPhysicalNotch ? min(physicalNotchHeight, 32) : 30
+        if hasPhysicalNotch {
+            return min(physicalNotchHeight, 32)
+        }
+        return MediaMonitor.shared.state.hasActiveTrack ? 30 : 28
     }
 
     private init() {}
@@ -352,10 +366,10 @@ final class NotchContainerNSView: NSView {
         // Flush at top edge (0px gap!) so the physical black camera notch merges 100% seamlessly
         // into the solid black island while all 4 outer corners stay cleanly rounded!
         targetTopOffset = info.hasPhysicalNotch ? 0 : 6
-        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 11)
-        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 14)
+        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : (info.hasPhysicalNotch ? 11 : 15))
+        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : (info.hasPhysicalNotch ? 14 : 15))
         targetDipDepth = 0
-        targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : 0.0)
+        targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : (info.hasPhysicalNotch ? 0.0 : 0.22))
         // Banner stays sleek deep black like Notchy HUD/Toast; Expanded morphs into translucent Liquid Glass!
         targetExpandProgress = info.isExpanded ? 1.0 : 0.0
 
@@ -498,7 +512,8 @@ final class NotchContainerNSView: NSView {
             glass.layer?.opacity = Float(p)
         }
         ambientTintLayer.opacity = Float(p * 0.85)
-        borderGradientLayer.opacity = Float(max(p, isBannerVisible ? 0.42 : 0.0))
+        let collapsedNonNotchRim: CGFloat = (!currentHasPhysicalNotch && !isBannerVisible) ? 0.26 : 0.0
+        borderGradientLayer.opacity = Float(max(p, max(isBannerVisible ? 0.42 : 0.0, collapsedNonNotchRim)))
 
         shapeLayer.path = path
         if curShadow > 0.01 {
@@ -514,7 +529,10 @@ final class NotchContainerNSView: NSView {
             topCornerRadius: max(6, curTopR),
             bottomCornerRadius: max(6, curBotR)
         )
-        let effectiveGlow = Float(curGlowAlpha * (p > 0.04 ? p : 0))
+        let glowVisibility: CGFloat = currentHasPhysicalNotch
+            ? (p > 0.04 ? p : 0)
+            : max(p, isBannerVisible ? 0 : 0.62)
+        let effectiveGlow = Float(curGlowAlpha * glowVisibility)
         progressBorderLayer.path = rimPath
         progressBorderLayer.opacity = effectiveGlow * 0.90
         progressOuterGlowLayer.path = rimPath
