@@ -5,6 +5,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import Observation
+import SwiftUI
 
 enum NotchHUDKind: Equatable {
     case volume
@@ -310,17 +311,58 @@ final class SystemHUDMonitor {
     }
 
     private func handleKeyDownTap(keyCode: Int64, isRepeat: Bool, flagsRaw: UInt64) -> Bool {
-        // Space (49) -> Play/Pause, Left (123) -> Previous track, Right (124) -> Next track
+        // Space (49) -> Play/Pause, Left (123) / Right (124) -> Prev/Next,
+        // 1/2/3 in Lock Screen -> Gọn / Lời bài hát / Bìa nhạc,
+        // 1/2/3/4/5 in Dynamic Island -> Nhạc / TKB / Lịch thi / Tệp / Nhớ tạm
         guard !isRepeat else { return false }
         let flags = CGEventFlags(rawValue: flagsRaw)
         let blockedMods: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
         guard flags.intersection(blockedMods).isEmpty else { return false }
 
-        if keyCode == 49 {
-            if LockScreenPanelController.shared.isPresented {
+        // Lock Screen active: Space + 1/2/3
+        if LockScreenPanelController.shared.isPresented {
+            switch keyCode {
+            case 49:
                 triggerSpacePlayPauseDebounced()
                 return true
+            case 18, 83:
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    AppSettings.shared.lockScreenStyle = .widget
+                }
+                return true
+            case 19, 84:
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    AppSettings.shared.lockScreenStyle = .lyrics
+                }
+                return true
+            case 20, 85:
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    AppSettings.shared.lockScreenStyle = .artwork
+                }
+                return true
+            default:
+                return false
             }
+        }
+
+        // Dynamic Island expanded: 1/2/3/4/5 -> switch tabs smoothly
+        let notchTabForKey: NotchTab? = {
+            switch keyCode {
+            case 18, 83: return .music
+            case 19, 84: return .tkb
+            case 20, 85: return .exams
+            case 21, 86: return .shelf
+            case 23, 87: return .clipboard
+            default: return nil
+            }
+        }()
+        if let tab = notchTabForKey, NotchPanelController.shared.shouldHandleNotchTabShortcut() {
+            NotchPanelController.shared.selectTabViaShortcut(tab)
+            return true
+        }
+
+        // Dynamic Island expanded: Space / Left / Right -> music control
+        if keyCode == 49 {
             if NotchPanelController.shared.shouldHandleSpaceForMedia() {
                 triggerSpacePlayPauseDebounced()
                 return true

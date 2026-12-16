@@ -55,10 +55,15 @@ final class NotchViewModel {
         if left == 0 && right == 0 {
             return base
         }
-        // Keep the collapsed island optically symmetrical around the physical camera notch:
-        // Left ear shows crisp album artwork, Right ear shows glowing audio waveform!
-        let symmetricWing = max(left, right)
-        return base + symmetricWing * 2
+        // Extend ONLY where space is available:
+        // - Symmetrical when left wing is open (`left == right`)
+        // - Strictly right-only (`left == 0`) when a long menu bar (e.g. Chrome's "Trợ giúp")
+        //   reaches near the physical notch, guaranteeing 0px overlap on the left!
+        return base + left + right
+    }
+
+    var collapsedCenterOffsetX: CGFloat {
+        (collapsedRightWingWidth - collapsedLeftWingWidth) * 0.5
     }
 
     var hasTransientBanner: Bool {
@@ -102,7 +107,7 @@ final class NonStealingNotchPanel: NSPanel {
 ///   and pauses automatically (`0%` idle CPU) once settled!
 /// - Smoothly interruptible mid-flight, zero CoreAnimation CGPath snapping bugs, zero SwiftUI re-layout!
 final class NotchContainerNSView: NSView {
-    var activeSizeProvider: (() -> (size: CGSize, topOffset: CGFloat, isExpanded: Bool, isBanner: Bool, hasPhysicalNotch: Bool))?
+    var activeSizeProvider: (() -> (size: CGSize, centerOffsetX: CGFloat, topOffset: CGFloat, isExpanded: Bool, isBanner: Bool, hasPhysicalNotch: Bool))?
     var onFilesDropped: (([URL]) -> Void)?
     var onDropHoverChanged: ((Bool) -> Void)?
 
@@ -149,6 +154,10 @@ final class NotchContainerNSView: NSView {
     private var curTopOffset: CGFloat = 2
     private var velTopOffset: CGFloat = 0
     private var targetTopOffset: CGFloat = 2
+
+    private var curCenterOffsetX: CGFloat = 0
+    private var velCenterOffsetX: CGFloat = 0
+    private var targetCenterOffsetX: CGFloat = 0
 
     private var curShadow: CGFloat = 0
     private var targetShadow: CGFloat = 0
@@ -326,7 +335,7 @@ final class NotchContainerNSView: NSView {
     func activeRect(paddingX: CGFloat = 0, paddingY: CGFloat = 0) -> CGRect {
         let w = curW + paddingX * 2
         let h = curH + paddingY
-        let x = (bounds.width - w) / 2
+        let x = (bounds.width - w) / 2 + curCenterOffsetX
         let y = bounds.height - curTopOffset - h
         return CGRect(x: x, y: y, width: w, height: h)
     }
@@ -339,6 +348,7 @@ final class NotchContainerNSView: NSView {
 
         targetW = info.size.width
         targetH = info.size.height
+        targetCenterOffsetX = info.centerOffsetX
         // Flush at top edge (0px gap!) so the physical black camera notch merges 100% seamlessly
         // into the solid black island while all 4 outer corners stay cleanly rounded!
         targetTopOffset = info.hasPhysicalNotch ? 0 : 6
@@ -374,6 +384,7 @@ final class NotchContainerNSView: NSView {
             curBotR = targetBotR; velBotR = 0
             curDipDepth = targetDipDepth; velDipDepth = 0
             curTopOffset = targetTopOffset; velTopOffset = 0
+            curCenterOffsetX = targetCenterOffsetX; velCenterOffsetX = 0
             curShadow = targetShadow
             curExpandProgress = targetExpandProgress
             displayLink?.isPaused = true
@@ -405,6 +416,7 @@ final class NotchContainerNSView: NSView {
         stepScalar(value: &curBotR, velocity: &velBotR, target: targetBotR, stiffness: stiffness, damping: damping, dt: dt)
         stepScalar(value: &curDipDepth, velocity: &velDipDepth, target: targetDipDepth, stiffness: stiffness, damping: damping, dt: dt)
         stepScalar(value: &curTopOffset, velocity: &velTopOffset, target: targetTopOffset, stiffness: stiffness, damping: damping, dt: dt)
+        stepScalar(value: &curCenterOffsetX, velocity: &velCenterOffsetX, target: targetCenterOffsetX, stiffness: stiffness, damping: damping, dt: dt)
         curShadow += (targetShadow - curShadow) * min(1.0, dt * 14.0)
         curExpandProgress += (targetExpandProgress - curExpandProgress) * min(1.0, dt * 15.0)
         // Smooth exponential 120fps fade for the glowing playback rim on Play/Pause
@@ -417,6 +429,7 @@ final class NotchContainerNSView: NSView {
             abs(curBotR - targetBotR) < 0.1 &&
             abs(curDipDepth - targetDipDepth) < 0.1 &&
             abs(curTopOffset - targetTopOffset) < 0.1 &&
+            abs(curCenterOffsetX - targetCenterOffsetX) < 0.15 && abs(velCenterOffsetX) < 0.4 &&
             abs(curExpandProgress - targetExpandProgress) < 0.01 &&
             abs(curGlowAlpha - targetGlowAlpha) < 0.005
 
@@ -427,6 +440,7 @@ final class NotchContainerNSView: NSView {
             curBotR = targetBotR; velBotR = 0
             curDipDepth = targetDipDepth; velDipDepth = 0
             curTopOffset = targetTopOffset; velTopOffset = 0
+            curCenterOffsetX = targetCenterOffsetX; velCenterOffsetX = 0
             curShadow = targetShadow
             curExpandProgress = targetExpandProgress
             curGlowAlpha = targetGlowAlpha
@@ -456,7 +470,7 @@ final class NotchContainerNSView: NSView {
     private func applyCurrentGeometry() {
         let w = max(60, curW)
         let h = max(24, curH)
-        let x = (bounds.width - w) / 2
+        let x = (bounds.width - w) / 2 + curCenterOffsetX
         let y = bounds.height - curTopOffset - h
         let rect = CGRect(x: x, y: y, width: w, height: h)
 
@@ -732,6 +746,35 @@ final class NotchPanelController {
         return screenRect.contains(NSEvent.mouseLocation)
     }
 
+    /// Returns true when number keys `1`–`5` should switch tabs inside the expanded Dynamic Island
+    /// (works even when no music is playing, while never stealing digits from Clipboard search or apps below a pinned island!).
+    func shouldHandleNotchTabShortcut() -> Bool {
+        guard vm.isExpanded,
+              !(panel?.allowKeyForTextInput ?? false),
+              !QuickLookPreviewController.shared.isPreviewVisible else {
+            return false
+        }
+        if vm.isPinned {
+            return isPointerInsideExpandedNotch()
+        }
+        return true
+    }
+
+    func selectTabViaShortcut(_ tab: NotchTab) {
+        let wasCameraOpen = vm.isCameraMirrorOpen
+        if tab != .clipboard {
+            releaseTextInputFocus()
+        }
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+            vm.selectedTab = tab
+            vm.isCameraMirrorOpen = false
+        }
+        if wasCameraOpen {
+            CameraMirrorManager.shared.stop()
+        }
+        refreshNotchShape(animated: true)
+    }
+
     /// Returns true when keyboard media shortcuts (`Space`, `←`, `→`) should control music while Dynamic Island is open,
     /// without interfering with Clipboard search typing, Quick Look file preview, or typing in apps behind a pinned island!
     func shouldHandleSpaceForMedia() -> Bool {
@@ -813,23 +856,27 @@ final class NotchPanelController {
 
         let container = NotchContainerNSView(frame: rect)
         container.activeSizeProvider = { [weak self] in
-            guard let self else { return (.zero, 0, false, false, true) }
+            guard let self else { return (.zero, 0, 0, false, false, true) }
             let isExp = self.vm.isExpanded
             let isBanner = self.vm.hasTransientBanner
             let w: CGFloat
             let h: CGFloat
+            let centerOffsetX: CGFloat
             if isExp {
                 w = self.vm.expandedWidth
                 h = self.vm.expandedHeight
+                centerOffsetX = 0
             } else if isBanner {
                 w = self.vm.bannerWidth
                 h = self.vm.bannerHeight
+                centerOffsetX = 0
             } else {
                 w = self.vm.collapsedWidth
                 h = self.vm.collapsedHeight
+                centerOffsetX = self.vm.collapsedCenterOffsetX
             }
             let topOffset: CGFloat = self.vm.hasPhysicalNotch ? 0 : 6
-            return (CGSize(width: w, height: h), topOffset, isExp, isBanner, self.vm.hasPhysicalNotch)
+            return (CGSize(width: w, height: h), centerOffsetX, topOffset, isExp, isBanner, self.vm.hasPhysicalNotch)
         }
         container.onDropHoverChanged = { [weak self] targeted in
             MainActor.assumeIsolated {

@@ -23,6 +23,7 @@ struct NotchRootView: View {
             // Collapsed strip (hidden while expanded OR while a transient HUD/Toast banner is active)
             collapsedContent
                 .frame(width: vm.collapsedWidth, height: vm.collapsedHeight)
+                .offset(x: vm.collapsedCenterOffsetX)
                 .opacity((vm.isExpanded || vm.hasTransientBanner) ? 0 : 1)
                 .allowsHitTesting(!vm.isExpanded && !vm.hasTransientBanner)
                 .animation(.easeOut(duration: (vm.isExpanded || vm.hasTransientBanner) ? 0.10 : 0.22), value: vm.isExpanded || vm.hasTransientBanner)
@@ -114,10 +115,11 @@ struct NotchRootView: View {
         let showLeftArt = media.state.hasActiveTrack && leftMode != .hidden
         let showRightWave = media.state.hasActiveTrack && settings.showMediaVisualizer
         let upcomingExam = exams.upcomingExams.first
-        let wingWidth = max(vm.collapsedLeftWingWidth, vm.collapsedRightWingWidth)
+        let leftWingW = vm.collapsedLeftWingWidth
+        let rightWingW = vm.collapsedRightWingWidth
 
         return HStack(spacing: 0) {
-            // Left ear: crisp album artwork thumbnail (mirrors right-side waveform symmetrically!)
+            // Left ear: crisp album artwork thumbnail (collapses cleanly to 0px when menu bar reaches the notch!)
             HStack(spacing: 0) {
                 if showLeftArt {
                     miniAlbumThumb
@@ -126,7 +128,7 @@ struct NotchRootView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(width: wingWidth)
+            .frame(width: leftWingW)
 
             Spacer(minLength: vm.hasPhysicalNotch ? vm.physicalNotchWidth : 20)
 
@@ -158,8 +160,8 @@ struct NotchRootView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
             }
-            .padding(.trailing, vm.hasPhysicalNotch ? 11 : 9)
-            .frame(width: wingWidth)
+            .padding(.trailing, rightWingW > 0 ? (vm.hasPhysicalNotch ? 11 : 9) : 0)
+            .frame(width: rightWingW)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -9,13 +9,32 @@ private final class LockScreenWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 
     override func sendEvent(_ event: NSEvent) {
-        // Intercept Spacebar BEFORE any focused SwiftUI button can consume it!
+        // Intercept Spacebar & 1/2/3 BEFORE any focused SwiftUI button can consume them!
         if event.type == .keyDown,
-           event.keyCode == 49,
            !event.isARepeat,
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-            SystemHUDMonitor.shared.triggerSpacePlayPauseDebounced()
-            return
+            switch event.keyCode {
+            case 49: // Space -> Play/Pause
+                SystemHUDMonitor.shared.triggerSpacePlayPauseDebounced()
+                return
+            case 18, 83: // "1" -> Gọn
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    AppSettings.shared.lockScreenStyle = .widget
+                }
+                return
+            case 19, 84: // "2" -> Lời bài hát
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    AppSettings.shared.lockScreenStyle = .lyrics
+                }
+                return
+            case 20, 85: // "3" -> Bìa nhạc
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    AppSettings.shared.lockScreenStyle = .artwork
+                }
+                return
+            default:
+                break
+            }
         }
         super.sendEvent(event)
     }
@@ -30,12 +49,18 @@ private final class LockScreenWindow: NSWindow {
             MediaMonitor.shared.previousTrack()
         case 124: // Right arrow -> Next track
             MediaMonitor.shared.nextTrack()
-        case 18: // "1" -> Widget style
-            AppSettings.shared.lockScreenStyle = .widget
-        case 19: // "2" -> Lyrics style
-            AppSettings.shared.lockScreenStyle = .lyrics
-        case 20: // "3" -> Artwork style
-            AppSettings.shared.lockScreenStyle = .artwork
+        case 18, 83: // "1" -> Widget style
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                AppSettings.shared.lockScreenStyle = .widget
+            }
+        case 19, 84: // "2" -> Lyrics style
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                AppSettings.shared.lockScreenStyle = .lyrics
+            }
+        case 20, 85: // "3" -> Artwork style
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                AppSettings.shared.lockScreenStyle = .artwork
+            }
         default:
             super.keyDown(with: event)
         }
