@@ -110,9 +110,9 @@ final class NotchViewModel {
 
     var collapsedHeight: CGFloat {
         if hasPhysicalNotch {
-            // Extend 3.5pt past the physical camera housing so the bottom glowing contour
-            // wraps cleanly and continuously UNDER the physical notch without ever being clipped by the camera!
-            return max(35.5, ceil(physicalNotchHeight) + 3.5)
+            // Cách B: barely +1.5pt below the physical camera housing so the hairline glow clears
+            // the camera without protruding into the app window below!
+            return max(33.5, ceil(physicalNotchHeight) + 1.5)
         }
         return MediaMonitor.shared.state.hasActiveTrack ? 30 : 28
     }
@@ -379,11 +379,10 @@ final class NotchContainerNSView: NSView {
         targetW = info.size.width
         targetH = info.size.height
         targetCenterOffsetX = info.centerOffsetX
-        // Flush at top edge (0px gap!) with smooth rounded pill corners (`17pt`)
-        // wrapping cleanly around both ears and continuously beneath the physical camera!
+        // Flush at top edge (0px gap!) with smooth rounded pill corners (`16pt`)
         targetTopOffset = info.hasPhysicalNotch ? 0 : 6
-        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 17)
-        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 17)
+        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 16)
+        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 16)
         targetDipDepth = 0
         targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : (info.hasPhysicalNotch ? 0.0 : 0.22))
         // Banner stays sleek deep black like Notchy HUD/Toast; Expanded morphs into translucent Liquid Glass!
@@ -550,7 +549,7 @@ final class NotchContainerNSView: NSView {
         borderMaskLayer.path = path
 
         let rimPath = Self.makeClockwiseTopCenterRoundedRect(
-            in: rect.insetBy(dx: 0.9, dy: 0.9),
+            in: rect.insetBy(dx: 0.75, dy: 0.65),
             topCornerRadius: max(6, curTopR - 0.5),
             bottomCornerRadius: max(6, curBotR - 0.5)
         )

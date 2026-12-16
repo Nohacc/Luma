@@ -62,6 +62,7 @@ final class SystemHUDMonitor {
     private var lastKnownMuted: Bool = false
     private var lastKnownBrightness: Float = -1
     private var currentOutputDeviceID: AudioObjectID = kAudioObjectUnknown
+    private var suppressPassiveHUDUntil: CFAbsoluteTime = 0
     private var isStarted = false
 
     private typealias DisplayServicesGetBrightnessFunc = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
@@ -170,13 +171,22 @@ final class SystemHUDMonitor {
 
         guard AppSettings.shared.enableNotchHUD else { return }
 
-        // Check Volume changes (catches Control Center slider, Bluetooth devices, etc.)
+        // Avoid redundant passive pops right after our own hardware key adjustment or device wake
+        let nowAbs = CFAbsoluteTimeGetCurrent()
+        let passiveAllowed = nowAbs >= suppressPassiveHUDUntil
+
+        // Check Volume changes (e.g. Control Center slider); ignore tiny CoreAudio wake/rounding jitter (<2.5%)
         let vol = readSystemVolume()
         if lastKnownVolume >= 0 {
-            if abs(vol.volume - lastKnownVolume) > 0.008 || vol.muted != lastKnownMuted {
+            let volDelta = abs(vol.volume - lastKnownVolume)
+            let muteChanged = (vol.muted != lastKnownMuted)
+            let threshold: Float = isInterceptTapActive ? 0.028 : 0.015
+            if volDelta > threshold || muteChanged {
                 lastKnownVolume = vol.volume
                 lastKnownMuted = vol.muted
-                showHUD(NotchHUDState(kind: .volume, value: vol.volume, isMuted: vol.muted))
+                if passiveAllowed {
+                    showHUD(NotchHUDState(kind: .volume, value: vol.volume, isMuted: vol.muted))
+                }
                 return
             }
         } else {
@@ -184,12 +194,22 @@ final class SystemHUDMonitor {
             lastKnownMuted = vol.muted
         }
 
-        // Check Brightness changes
+        // Check Brightness changes:
+        // macOS Auto-Brightness slowly drifts ±0.005–0.025 on ambient room light changes!
+        // Silently absorb slow ambient drift so phantom Brightness HUDs NEVER appear on their own;
+        // only pop HUD on deliberate Control Center slider drags (>4.5% jump in 0.25s) or real F1/F2 key presses!
         if let b = readBuiltInBrightness() {
             if lastKnownBrightness >= 0 {
-                if abs(b - lastKnownBrightness) > 0.008 {
+                let delta = abs(b - lastKnownBrightness)
+                let manualThreshold: Float = isInterceptTapActive ? 0.045 : 0.025
+                if delta > manualThreshold {
                     lastKnownBrightness = b
-                    showHUD(NotchHUDState(kind: .brightness, value: b, isMuted: false))
+                    if passiveAllowed {
+                        showHUD(NotchHUDState(kind: .brightness, value: b, isMuted: false))
+                    }
+                } else if delta > 0.0005 {
+                    // Silently track macOS Auto-Brightness baseline without popping HUD
+                    lastKnownBrightness = b
                 }
             } else {
                 lastKnownBrightness = b
@@ -503,6 +523,13 @@ final class SystemHUDMonitor {
         if devID == currentOutputDeviceID { return }
         currentOutputDeviceID = devID
 
+        // Silently sync new output device's baseline volume (e.g. AirPods connecting / audio wake)
+        // so switching devices doesn't pop a phantom Volume HUD!
+        let baseline = readSystemVolume()
+        lastKnownVolume = baseline.volume
+        lastKnownMuted = baseline.muted
+        suppressPassiveHUDUntil = CFAbsoluteTimeGetCurrent() + 0.8
+
         var virtualVolAddr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
             mScope: kAudioDevicePropertyScopeOutput,
@@ -523,10 +550,13 @@ final class SystemHUDMonitor {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let vol = self.readSystemVolume()
-                if abs(vol.volume - self.lastKnownVolume) > 0.005 || vol.muted != self.lastKnownMuted {
+                let threshold: Float = self.isInterceptTapActive ? 0.025 : 0.012
+                if abs(vol.volume - self.lastKnownVolume) > threshold || vol.muted != self.lastKnownMuted {
                     self.lastKnownVolume = vol.volume
                     self.lastKnownMuted = vol.muted
-                    self.showHUD(NotchHUDState(kind: .volume, value: vol.volume, isMuted: vol.muted))
+                    if CFAbsoluteTimeGetCurrent() >= self.suppressPassiveHUDUntil {
+                        self.showHUD(NotchHUDState(kind: .volume, value: vol.volume, isMuted: vol.muted))
+                    }
                 }
             }
         }
@@ -695,6 +725,7 @@ final class SystemHUDMonitor {
 
         lastKnownVolume = nextVol
         lastKnownMuted = nextMuted
+        suppressPassiveHUDUntil = CFAbsoluteTimeGetCurrent() + 0.45
         showHUD(NotchHUDState(kind: .volume, value: nextVol, isMuted: nextMuted))
         return true
     }
@@ -705,6 +736,7 @@ final class SystemHUDMonitor {
         guard writeSystemMute(nextMuted) else { return false }
         lastKnownVolume = cur.volume
         lastKnownMuted = nextMuted
+        suppressPassiveHUDUntil = CFAbsoluteTimeGetCurrent() + 0.45
         showHUD(NotchHUDState(kind: .volume, value: cur.volume, isMuted: nextMuted))
         return true
     }
@@ -750,6 +782,7 @@ final class SystemHUDMonitor {
         let next = max(0.0, min(1.0, current + delta))
         guard setFn(displayID, next) == 0 else { return false }
         lastKnownBrightness = next
+        suppressPassiveHUDUntil = CFAbsoluteTimeGetCurrent() + 0.45
         showHUD(NotchHUDState(kind: .brightness, value: next, isMuted: false))
         return true
     }
