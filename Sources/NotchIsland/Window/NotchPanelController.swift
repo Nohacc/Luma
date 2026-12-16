@@ -725,6 +725,41 @@ final class NotchPanelController {
         containerView?.isAnimating ?? false
     }
 
+    /// Returns true when pressing Spacebar should toggle music Play/Pause while Dynamic Island is open,
+    /// without interfering with Clipboard search typing, Quick Look file preview, or typing in apps behind a pinned island!
+    func shouldHandleSpaceForMedia() -> Bool {
+        guard vm.isExpanded,
+              MediaMonitor.shared.state.hasActiveTrack,
+              !(panel?.allowKeyForTextInput ?? false),
+              !QuickLookPreviewController.shared.isPreviewVisible else {
+            return false
+        }
+
+        // If hovering Drop Box with items, let Quick Look handle Space
+        let mouse = NSEvent.mouseLocation
+        if DropBoxPanelController.shared.state.isVisible,
+           let dropFrame = DropBoxPanelController.shared.dropBoxWindow?.frame,
+           dropFrame.contains(mouse) {
+            return false
+        }
+
+        // If hovering a file card in Shelf tab (`Tệp`), let Quick Look handle Space
+        if vm.selectedTab == .shelf && !ShelfStore.shared.items.isEmpty && ShelfStore.shared.hoveredItemID != nil {
+            return false
+        }
+
+        // When pinned, only intercept Space if pointer is actually over the Dynamic Island
+        // so user can still type spaces freely in Chrome/VSCode below a pinned island!
+        if vm.isPinned {
+            guard let panel, let container = containerView else { return false }
+            let localRect = container.activeRect(paddingX: 10, paddingY: 10)
+            let screenRect = panel.convertToScreen(localRect)
+            return screenRect.contains(mouse)
+        }
+
+        return true
+    }
+
     func refreshNotchShape(animated: Bool = true) {
         if !vm.isExpanded {
             // Allow clicking Clipboard Toast banner directly; keep Volume/Brightness HUD & collapsed pill click-through!

@@ -104,6 +104,17 @@ struct SettingsView: View {
                 Section("Tính năng") {
                     Toggle("Hiện sóng nhạc", isOn: $settings.showMediaVisualizer)
                     Toggle("Hiện thanh Âm lượng & Độ sáng trên tai thỏ", isOn: $settings.enableNotchHUD)
+                    if settings.enableNotchHUD {
+                        HStack {
+                            Toggle("Ẩn thanh Âm lượng & Độ sáng mặc định của macOS", isOn: $settings.replaceSystemHUD)
+                            if settings.replaceSystemHUD && !SystemHUDMonitor.shared.isInterceptTapActive {
+                                Button("Cấp quyền") {
+                                    MenuBarOverlapDetector.shared.requestAccessibilityPermission()
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
                     Toggle("Lưu bộ nhớ tạm & hiện thông báo khi sao chép", isOn: $settings.enableClipboardMonitor)
                     Toggle("Bắt YouTube trên Safari & Chrome", isOn: $settings.enableYouTubeMonitor)
                     Toggle("Hiện Hộp tệp nổi gần chuột khi kéo tệp", isOn: $settings.enableFloatingDropBox)

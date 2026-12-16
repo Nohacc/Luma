@@ -74,6 +74,12 @@ final class AppSettings {
     var enableNotchHUD: Bool {
         didSet { defaults.set(enableNotchHUD, forKey: "enableNotchHUD") }
     }
+    var replaceSystemHUD: Bool {
+        didSet {
+            defaults.set(replaceSystemHUD, forKey: "replaceSystemHUD")
+            SystemHUDMonitor.shared.syncEventTapState()
+        }
+    }
     var enableClipboardMonitor: Bool {
         didSet { defaults.set(enableClipboardMonitor, forKey: "enableClipboardMonitor") }
     }
@@ -97,6 +103,7 @@ final class AppSettings {
         self.enableCalendarSync = defaults.object(forKey: "enableCalendarSync") as? Bool ?? true
         self.calendarFilterKeyword = defaults.string(forKey: "calendarFilterKeyword") ?? "Lịch Thi"
         self.enableNotchHUD = defaults.object(forKey: "enableNotchHUD") as? Bool ?? true
+        self.replaceSystemHUD = defaults.object(forKey: "replaceSystemHUD") as? Bool ?? true
         self.enableClipboardMonitor = defaults.object(forKey: "enableClipboardMonitor") as? Bool ?? true
         self.lockScreenStyleRaw = defaults.string(forKey: "lockScreenStyleRaw") ?? LockScreenStyle.widget.rawValue
     }

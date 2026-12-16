@@ -50,6 +50,19 @@ struct NotchRootView: View {
 
             // Expanded dashboard (smoothly fades & gently scales inside the GPU CABasicAnimation mask!)
             expandedContent
+                .overlay(alignment: .bottom) {
+                    if vm.isExpanded, let activeHUD = hud.activeHUD {
+                        NotchHUDBannerView(hud: activeHUD)
+                            .frame(width: 260, height: 34)
+                            .background(Color.black.opacity(0.76), in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.7))
+                            .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+                            .padding(.bottom, 10)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            .allowsHitTesting(false)
+                    }
+                }
+                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: hud.activeHUD != nil)
                 .frame(width: vm.expandedWidth, height: vm.expandedHeight, alignment: .top)
                 .opacity(vm.isExpanded ? 1 : 0)
                 .scaleEffect(vm.isExpanded ? 1.0 : 0.94, anchor: .top)

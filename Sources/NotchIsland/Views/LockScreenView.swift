@@ -92,6 +92,16 @@ struct LockScreenView: View {
 
                 // Always-visible Liquid Glass bottom control dock pinned strictly to bottom
                 VStack {
+                    if let activeHUD = SystemHUDMonitor.shared.activeHUD {
+                        NotchHUDBannerView(hud: activeHUD)
+                            .frame(width: 276, height: 38)
+                            .background(TahoeLiquidGlassSurface(cornerRadius: 999).equatable())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.34), lineWidth: 0.75))
+                            .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+                            .padding(.top, 40)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .allowsHitTesting(false)
+                    }
                     Spacer()
                     bottomControlDock
                         .padding(.bottom, 26)
@@ -104,6 +114,7 @@ struct LockScreenView: View {
                             value: controller.isPresented
                         )
                 }
+                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: SystemHUDMonitor.shared.activeHUD != nil)
                 .frame(width: screenSize.width, height: screenSize.height)
             }
             .frame(width: screenSize.width, height: screenSize.height)

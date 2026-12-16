@@ -1,4 +1,5 @@
 import AppKit
+import AudioToolbox
 import CoreAudio
 import CoreGraphics
 import Darwin
@@ -34,18 +35,27 @@ struct NotchHUDState: Equatable {
     }
 }
 
-/// Monitors macOS system Volume (CoreAudio) and Built-in Display Brightness (DisplayServices)
-/// and surfaces a sleek compact Notch HUD banner whenever either changes.
+/// Monitors and optionally intercepts macOS system Volume (CoreAudio/AudioToolbox)
+/// & Built-in Display Brightness (DisplayServices) so Luma's Dynamic Island HUD can
+/// cleanly replace macOS's native top-right HUD without touching SIP or system files.
+/// Also handles Spacebar Play/Pause while Dynamic Island or Lock Screen is open!
 @MainActor
 @Observable
 final class SystemHUDMonitor {
     static let shared = SystemHUDMonitor()
 
     var activeHUD: NotchHUDState? = nil
+    var isInterceptTapActive: Bool = false
 
     private var dismissTimer: Timer?
     private var pollTimer: Timer?
     private var mediaKeyMonitor: Any?
+
+    private var eventTap: CFMachPort?
+    private var eventTapRunLoopSource: CFRunLoopSource?
+    private var lastInterceptedHUDKey: Int32? = nil
+    private var lastTapRetryAt: CFAbsoluteTime = 0
+    private var lastSpacePlayPauseAt: CFAbsoluteTime = 0
 
     private var lastKnownVolume: Float = -1
     private var lastKnownMuted: Bool = false
@@ -54,8 +64,10 @@ final class SystemHUDMonitor {
     private var isStarted = false
 
     private typealias DisplayServicesGetBrightnessFunc = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
+    private typealias DisplayServicesSetBrightnessFunc = @convention(c) (UInt32, Float) -> Int32
     private var displayServicesHandle: UnsafeMutableRawPointer?
     private var getBrightnessFn: DisplayServicesGetBrightnessFunc?
+    private var setBrightnessFn: DisplayServicesSetBrightnessFunc?
 
     private init() {}
 
@@ -75,14 +87,37 @@ final class SystemHUDMonitor {
 
         installCoreAudioListeners()
         installSystemMediaKeyMonitor()
+        syncEventTapState()
 
-        // Lightweight 0.25s check for Brightness (which has no public notification API on Apple Silicon)
-        // and fallback Volume check (e.g. AirPods / Bluetooth output switches). Costs <0.02% CPU!
+        // Lightweight 0.25s check for Brightness (Control Center slider) & Bluetooth volume switches,
+        // plus auto-attaching the CGEventTap if Accessibility permission is granted after launch.
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.pollHardwareChanges()
             }
         }
+    }
+
+    func syncEventTapState() {
+        // Keep the CGEventTap active whenever Accessibility is granted so both:
+        // 1) Volume/Brightness HUD replacement (when `replaceSystemHUD` is on)
+        // 2) Spacebar Play/Pause when Dynamic Island / Lock Screen is open
+        // work instantaneously with zero leaked keystrokes!
+        if eventTap == nil {
+            installInterceptEventTap()
+        } else if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+            isInterceptTapActive = CGEvent.tapIsEnabled(tap: tap)
+        }
+    }
+
+    /// Debounced Space Play/Pause shared between CGEventTap and LockScreenWindow fallback
+    /// so pressing Space NEVER triggers a double toggle!
+    func triggerSpacePlayPauseDebounced() {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard (now - lastSpacePlayPauseAt) > 0.14 else { return }
+        lastSpacePlayPauseAt = now
+        MediaMonitor.shared.togglePlayPause()
     }
 
     func dismissImmediately() {
@@ -96,16 +131,16 @@ final class SystemHUDMonitor {
 
     private func showHUD(_ hud: NotchHUDState) {
         guard AppSettings.shared.enableNotchHUD else { return }
-        // Don't show HUD if Luma is hidden for fullscreen or already expanded
-        if NotchPanelController.shared.vm.isHiddenForFullscreen { return }
-        if LockScreenPanelController.shared.isVisible { return }
+        if NotchPanelController.shared.vm.isHiddenForFullscreen && !LockScreenPanelController.shared.isVisible {
+            return
+        }
 
         // HUD takes priority over any transient clipboard toast
         ClipboardStore.shared.dismissToastImmediately()
 
         let wasNil = (activeHUD == nil)
         activeHUD = hud
-        if wasNil {
+        if wasNil && !NotchPanelController.shared.vm.isExpanded && !LockScreenPanelController.shared.isVisible {
             NotchPanelController.shared.refreshNotchShape(animated: true)
         }
 
@@ -113,15 +148,28 @@ final class SystemHUDMonitor {
         dismissTimer = Timer.scheduledTimer(withTimeInterval: 1.45, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.activeHUD = nil
-                NotchPanelController.shared.refreshNotchShape(animated: true)
+                if !NotchPanelController.shared.vm.isExpanded {
+                    NotchPanelController.shared.refreshNotchShape(animated: true)
+                }
             }
         }
     }
 
     private func pollHardwareChanges() {
+        // Retry installing CGEventTap every 2s if Accessibility permission was just granted
+        if eventTap == nil {
+            let now = CFAbsoluteTimeGetCurrent()
+            if (now - lastTapRetryAt) > 2.0 {
+                lastTapRetryAt = now
+                if AXIsProcessTrusted() {
+                    installInterceptEventTap()
+                }
+            }
+        }
+
         guard AppSettings.shared.enableNotchHUD else { return }
 
-        // Check Volume changes (catches Control Center slider, Bluetooth devices, Touch Bar, etc.)
+        // Check Volume changes (catches Control Center slider, Bluetooth devices, etc.)
         let vol = readSystemVolume()
         if lastKnownVolume >= 0 {
             if abs(vol.volume - lastKnownVolume) > 0.008 || vol.muted != lastKnownMuted {
@@ -148,8 +196,161 @@ final class SystemHUDMonitor {
         }
     }
 
+    // MARK: - Active CGEventTap (Replaces macOS Native HUD + Space Play/Pause!)
+
+    private func installInterceptEventTap() {
+        guard eventTap == nil else { return }
+
+        // NX_SYSDEFINED (14) for hardware Volume/Brightness keys + keyDown for Space Play/Pause
+        let sysDefinedMask: CGEventMask = 1 << 14
+        let keyDownMask: CGEventMask = 1 << CGEventType.keyDown.rawValue
+        let mask = sysDefinedMask | keyDownMask
+
+        let callback: CGEventTapCallBack = { _, type, event, _ in
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                MainActor.assumeIsolated {
+                    SystemHUDMonitor.shared.reenableEventTap()
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
+            if type == .keyDown {
+                let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+                let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                let flagsRaw = event.flags.rawValue
+                let swallow = MainActor.assumeIsolated {
+                    SystemHUDMonitor.shared.handleKeyDownTap(keyCode: keyCode, isRepeat: isRepeat, flagsRaw: flagsRaw)
+                }
+                return swallow ? nil : Unmanaged.passUnretained(event)
+            }
+
+            if type.rawValue == 14 {
+                guard let nsEvent = NSEvent(cgEvent: event), nsEvent.subtype.rawValue == 8 else {
+                    return Unmanaged.passUnretained(event)
+                }
+                let data1 = nsEvent.data1
+                let flagsRaw = event.flags.rawValue
+                let swallow = MainActor.assumeIsolated {
+                    SystemHUDMonitor.shared.handleSysDefinedTap(data1: data1, flagsRaw: flagsRaw)
+                }
+                return swallow ? nil : Unmanaged.passUnretained(event)
+            }
+
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: nil
+        ) else {
+            isInterceptTapActive = false
+            return
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+
+        self.eventTap = tap
+        self.eventTapRunLoopSource = source
+        self.isInterceptTapActive = true
+    }
+
+    private func reenableEventTap() {
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+            isInterceptTapActive = CGEvent.tapIsEnabled(tap: tap)
+        }
+    }
+
+    private func handleKeyDownTap(keyCode: Int64, isRepeat: Bool, flagsRaw: UInt64) -> Bool {
+        // Spacebar -> Play/Pause when Lock Screen or Dynamic Island is open!
+        let flags = CGEventFlags(rawValue: flagsRaw)
+        let blockedMods: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+        if keyCode == 49 && !isRepeat && flags.intersection(blockedMods).isEmpty {
+            if LockScreenPanelController.shared.isPresented {
+                triggerSpacePlayPauseDebounced()
+                return true
+            }
+            if NotchPanelController.shared.shouldHandleSpaceForMedia() {
+                triggerSpacePlayPauseDebounced()
+                return true
+            }
+        }
+        return false
+    }
+
+    private func handleSysDefinedTap(data1: Int, flagsRaw: UInt64) -> Bool {
+        // Hardware Volume (F10/F11/F12) & Brightness (F1/F2) keys -> swallow to hide macOS native HUD!
+        guard AppSettings.shared.enableNotchHUD,
+              AppSettings.shared.replaceSystemHUD else {
+            return false
+        }
+
+        // Respect fullscreen hiding: if Luma is hidden for fullscreen video/game, pass keys to macOS normally
+        if NotchPanelController.shared.vm.isHiddenForFullscreen && !LockScreenPanelController.shared.isVisible {
+            return false
+        }
+
+        let keyCode = Int32((data1 & 0xFFFF0000) >> 16)
+        let keyFlags = data1 & 0x0000FFFF
+        let keyState = (keyFlags & 0xFF00) >> 8
+        let isKeyDown = (keyState == 0x0A)
+        let isKeyUp = (keyState == 0x0B)
+
+        // Only intercept Volume Up (0), Volume Down (1), Mute (7), Brightness Up (2), Brightness Down (3)
+        guard keyCode == 0 || keyCode == 1 || keyCode == 7 || keyCode == 2 || keyCode == 3 else {
+            return false
+        }
+
+        if isKeyUp {
+            if lastInterceptedHUDKey == keyCode {
+                lastInterceptedHUDKey = nil
+                return true
+            }
+            return false
+        }
+
+        guard isKeyDown else {
+            return false
+        }
+
+        let flags = CGEventFlags(rawValue: flagsRaw)
+        let isFineStep = flags.contains(.maskAlternate) && flags.contains(.maskShift)
+        let step: Float = isFineStep ? (1.0 / 64.0) : (1.0 / 16.0)
+
+        let handled: Bool
+        switch keyCode {
+        case 0: // NX_KEYTYPE_SOUND_UP
+            handled = adjustSystemVolume(delta: step)
+        case 1: // NX_KEYTYPE_SOUND_DOWN
+            handled = adjustSystemVolume(delta: -step)
+        case 7: // NX_KEYTYPE_MUTE
+            handled = toggleSystemMute()
+        case 2: // NX_KEYTYPE_BRIGHTNESS_UP
+            handled = adjustBuiltInBrightness(delta: step)
+        case 3: // NX_KEYTYPE_BRIGHTNESS_DOWN
+            handled = adjustBuiltInBrightness(delta: -step)
+        default:
+            handled = false
+        }
+
+        if handled {
+            lastInterceptedHUDKey = keyCode
+            return true // Swallow event -> macOS top-right Volume/Brightness HUD stays hidden!
+        }
+
+        // Safe fallback (e.g. external HDMI monitor with non-settable volume): let macOS handle normally!
+        lastInterceptedHUDKey = nil
+        return false
+    }
+
     private func installSystemMediaKeyMonitor() {
-        // React immediately on hardware Volume (F10/F11/F12) & Brightness (F1/F2) keys
+        // Passive fallback observer when `replaceSystemHUD` is OFF or Accessibility isn't granted yet
         mediaKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.systemDefined]) { [weak self] event in
             guard event.subtype.rawValue == 8 else { return }
             let data1 = event.data1
@@ -158,7 +359,6 @@ final class SystemHUDMonitor {
             let isKeyDown = ((keyFlags & 0xFF00) >> 8) == 0x0A
             guard isKeyDown else { return }
 
-            // NX_KEYTYPE_SOUND_UP=0, SOUND_DOWN=1, BRIGHTNESS_UP=2, BRIGHTNESS_DOWN=3, MUTE=7
             if keyCode == 0 || keyCode == 1 || keyCode == 7 {
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(35))
@@ -179,7 +379,7 @@ final class SystemHUDMonitor {
         }
     }
 
-    // MARK: - CoreAudio Volume Listener
+    // MARK: - CoreAudio / AudioToolbox Volume Control
 
     private func installCoreAudioListeners() {
         var defaultDeviceAddr = AudioObjectPropertyAddress(
@@ -207,6 +407,11 @@ final class SystemHUDMonitor {
         if devID == currentOutputDeviceID { return }
         currentOutputDeviceID = devID
 
+        var virtualVolAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
         var volAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
             mScope: kAudioDevicePropertyScopeOutput,
@@ -230,6 +435,7 @@ final class SystemHUDMonitor {
             }
         }
 
+        AudioObjectAddPropertyListenerBlock(devID, &virtualVolAddr, DispatchQueue.main, notifyBlock)
         AudioObjectAddPropertyListenerBlock(devID, &volAddr, DispatchQueue.main, notifyBlock)
         AudioObjectAddPropertyListenerBlock(devID, &muteAddr, DispatchQueue.main, notifyBlock)
     }
@@ -252,18 +458,30 @@ final class SystemHUDMonitor {
 
         var volume: Float32 = 0
         var size = UInt32(MemoryLayout<Float32>.size)
-
-        // Try virtual main volume first (works on MacBook speakers, AirPods, USB DACs)
-        let channels: [UInt32] = [kAudioObjectPropertyElementMain, 1, 2]
         var gotVolume = false
-        for ch in channels {
-            var addr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioDevicePropertyScopeOutput,
-                mElement: ch
-            )
-            if AudioObjectHasProperty(devID, &addr) {
-                if AudioObjectGetPropertyData(devID, &addr, 0, nil, &size, &volume) == noErr {
+
+        // 1. Prefer AudioToolbox VirtualMainVolume (works across MacBook speakers, AirPods, Bluetooth, USB)
+        var virtualAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(devID, &virtualAddr),
+           AudioObjectGetPropertyData(devID, &virtualAddr, 0, nil, &size, &volume) == noErr {
+            gotVolume = true
+        }
+
+        // 2. Fallback to per-channel scalar volume
+        if !gotVolume {
+            let channels: [UInt32] = [kAudioObjectPropertyElementMain, 1, 2]
+            for ch in channels {
+                var addr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyVolumeScalar,
+                    mScope: kAudioDevicePropertyScopeOutput,
+                    mElement: ch
+                )
+                if AudioObjectHasProperty(devID, &addr),
+                   AudioObjectGetPropertyData(devID, &addr, 0, nil, &size, &volume) == noErr {
                     gotVolume = true
                     break
                 }
@@ -286,7 +504,116 @@ final class SystemHUDMonitor {
         return (gotVolume ? max(0, min(1, volume)) : max(0, lastKnownVolume), isMuted)
     }
 
-    // MARK: - DisplayServices Brightness Reader (Safe dynamic load for Apple Silicon)
+    private func writeSystemVolume(_ target: Float) -> Bool {
+        let devID = defaultOutputAudioDeviceID()
+        guard devID != kAudioObjectUnknown else { return false }
+
+        var clamped = max(0.0, min(1.0, Float32(target)))
+        let size = UInt32(MemoryLayout<Float32>.size)
+
+        // 1. Prefer AudioToolbox VirtualMainVolume
+        var virtualAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        if AudioObjectHasProperty(devID, &virtualAddr),
+           AudioObjectIsPropertySettable(devID, &virtualAddr, &settable) == noErr,
+           settable.boolValue {
+            if AudioObjectSetPropertyData(devID, &virtualAddr, 0, nil, size, &clamped) == noErr {
+                return true
+            }
+        }
+
+        // 2. Fallback to Main scalar, or stereo Left+Right channels
+        var mainAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        settable = false
+        if AudioObjectHasProperty(devID, &mainAddr),
+           AudioObjectIsPropertySettable(devID, &mainAddr, &settable) == noErr,
+           settable.boolValue {
+            if AudioObjectSetPropertyData(devID, &mainAddr, 0, nil, size, &clamped) == noErr {
+                return true
+            }
+        }
+
+        var wroteAnyChannel = false
+        for ch: UInt32 in [1, 2] {
+            var chAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: ch
+            )
+            settable = false
+            if AudioObjectHasProperty(devID, &chAddr),
+               AudioObjectIsPropertySettable(devID, &chAddr, &settable) == noErr,
+               settable.boolValue {
+                if AudioObjectSetPropertyData(devID, &chAddr, 0, nil, size, &clamped) == noErr {
+                    wroteAnyChannel = true
+                }
+            }
+        }
+        return wroteAnyChannel
+    }
+
+    @discardableResult
+    private func writeSystemMute(_ muted: Bool) -> Bool {
+        let devID = defaultOutputAudioDeviceID()
+        guard devID != kAudioObjectUnknown else { return false }
+
+        var val: UInt32 = muted ? 1 : 0
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        var muteAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        if AudioObjectHasProperty(devID, &muteAddr),
+           AudioObjectIsPropertySettable(devID, &muteAddr, &settable) == noErr,
+           settable.boolValue {
+            return AudioObjectSetPropertyData(devID, &muteAddr, 0, nil, size, &val) == noErr
+        }
+        return false
+    }
+
+    private func adjustSystemVolume(delta: Float) -> Bool {
+        let cur = readSystemVolume()
+        let baseVol = cur.muted && delta > 0 ? max(0, cur.volume) : cur.volume
+        let nextVol = max(0.0, min(1.0, baseVol + delta))
+
+        guard writeSystemVolume(nextVol) else { return false }
+
+        let nextMuted: Bool
+        if nextVol <= 0.002 {
+            _ = writeSystemMute(true)
+            nextMuted = true
+        } else {
+            if cur.muted { _ = writeSystemMute(false) }
+            nextMuted = false
+        }
+
+        lastKnownVolume = nextVol
+        lastKnownMuted = nextMuted
+        showHUD(NotchHUDState(kind: .volume, value: nextVol, isMuted: nextMuted))
+        return true
+    }
+
+    private func toggleSystemMute() -> Bool {
+        let cur = readSystemVolume()
+        let nextMuted = !cur.muted
+        guard writeSystemMute(nextMuted) else { return false }
+        lastKnownVolume = cur.volume
+        lastKnownMuted = nextMuted
+        showHUD(NotchHUDState(kind: .volume, value: cur.volume, isMuted: nextMuted))
+        return true
+    }
+
+    // MARK: - DisplayServices Brightness Reader & Writer (Apple Silicon)
 
     private func loadDisplayServices() {
         let path = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
@@ -295,22 +622,39 @@ final class SystemHUDMonitor {
         if let sym = dlsym(handle, "DisplayServicesGetBrightness") {
             getBrightnessFn = unsafeBitCast(sym, to: DisplayServicesGetBrightnessFunc.self)
         }
+        if let sym = dlsym(handle, "DisplayServicesSetBrightness") {
+            setBrightnessFn = unsafeBitCast(sym, to: DisplayServicesSetBrightnessFunc.self)
+        }
     }
 
-    func readBuiltInBrightness() -> Float? {
-        guard let fn = getBrightnessFn else { return nil }
+    private func targetBrightnessDisplayID() -> CGDirectDisplayID? {
         var displayCount: UInt32 = 0
         var displays = [CGDirectDisplayID](repeating: 0, count: 8)
         guard CGGetOnlineDisplayList(8, &displays, &displayCount) == .success, displayCount > 0 else {
             return nil
         }
-
         // Prefer built-in MacBook display; fallback to main display
-        let targetDisplay: CGDirectDisplayID = displays.prefix(Int(displayCount)).first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? CGMainDisplayID()
+        return displays.prefix(Int(displayCount)).first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? CGMainDisplayID()
+    }
 
+    func readBuiltInBrightness() -> Float? {
+        guard let fn = getBrightnessFn, let displayID = targetBrightnessDisplayID() else { return nil }
         var brightness: Float = 0
-        let err = fn(targetDisplay, &brightness)
+        let err = fn(displayID, &brightness)
         guard err == 0, brightness.isFinite else { return nil }
         return max(0, min(1, brightness))
+    }
+
+    private func adjustBuiltInBrightness(delta: Float) -> Bool {
+        guard let setFn = setBrightnessFn,
+              let displayID = targetBrightnessDisplayID(),
+              let current = readBuiltInBrightness() else {
+            return false
+        }
+        let next = max(0.0, min(1.0, current + delta))
+        guard setFn(displayID, next) == 0 else { return false }
+        lastKnownBrightness = next
+        showHUD(NotchHUDState(kind: .brightness, value: next, isMuted: false))
+        return true
     }
 }

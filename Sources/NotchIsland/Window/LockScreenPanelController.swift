@@ -8,12 +8,24 @@ private final class LockScreenWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    override func sendEvent(_ event: NSEvent) {
+        // Intercept Spacebar BEFORE any focused SwiftUI button can consume it!
+        if event.type == .keyDown,
+           event.keyCode == 49,
+           !event.isARepeat,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            SystemHUDMonitor.shared.triggerSpacePlayPauseDebounced()
+            return
+        }
+        super.sendEvent(event)
+    }
+
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 53: // Esc -> Unlock / Exit StandBy Lock Screen
             onDismissRequested?()
         case 49: // Space -> Play/Pause
-            MediaMonitor.shared.togglePlayPause()
+            SystemHUDMonitor.shared.triggerSpacePlayPauseDebounced()
         case 123: // Left arrow -> Previous track
             MediaMonitor.shared.previousTrack()
         case 124: // Right arrow -> Next track
