@@ -91,8 +91,8 @@ final class MenuBarOverlapDetector {
         if hasAccessibilityPermission, let screen = preferredNotchScreen() {
             let notchLeftEdge = screen.frame.midX - vm.physicalNotchWidth / 2
             if let menuMaxX = Self.measureMenuBarRightEdge(pid: frontApp.processIdentifier) {
-                // Keep at least a 12pt safety gap from the rightmost menu bar item!
-                let availableLeft = notchLeftEdge - menuMaxX - 12
+                // Keep at least a 16pt safety gap (includes 8.5pt top concave shoulder flare!)
+                let availableLeft = notchLeftEdge - menuMaxX - 16
                 if availableLeft >= 54 {
                     applyMode(.full)
                 } else if availableLeft >= 40 {
