@@ -57,7 +57,7 @@ struct SettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Section("Tương tác Tai Thỏ (Hover)") {
+                Section("Tương tác Tai Thỏ") {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("Độ trễ mở khi rê chuột")
@@ -78,14 +78,14 @@ struct SettingsView: View {
                         Slider(value: $settings.hoverCloseDelayMs, in: 40...500, step: 10)
                     }
 
-                    Toggle("Tự ẩn khi xem video / app toàn màn hình", isOn: $settings.hideInFullscreen)
+                    Toggle("Tự ẩn khi xem video / ứng dụng toàn màn hình", isOn: $settings.hideInFullscreen)
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Tránh đè chữ thanh Menu (Chrome, Safari...)")
+                            Text("Tránh đè chữ thanh trình đơn (Chrome, Safari...)")
                             Text(MenuBarOverlapDetector.shared.hasAccessibilityPermission
-                                 ? "Đang đo chính xác từng pixel thanh Menu"
-                                 : "Đang dùng nhận diện tự động · Cấp quyền Trợ năng để đo mọi app")
+                                 ? "Đang đo chính xác từng pixel thanh trình đơn"
+                                 : "Đang dùng nhận diện tự động · Cấp quyền Trợ năng để đo mọi ứng dụng")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -102,18 +102,28 @@ struct SettingsView: View {
                 }
 
                 Section("Tính năng") {
-                    Toggle("Hiện sóng nhạc Visualizer", isOn: $settings.showMediaVisualizer)
+                    Toggle("Hiện sóng nhạc", isOn: $settings.showMediaVisualizer)
+                    Toggle("Hiện thanh Âm lượng & Độ sáng trên tai thỏ", isOn: $settings.enableNotchHUD)
+                    Toggle("Lưu bộ nhớ tạm & hiện thông báo khi sao chép", isOn: $settings.enableClipboardMonitor)
                     Toggle("Bắt YouTube trên Safari & Chrome", isOn: $settings.enableYouTubeMonitor)
-                    Toggle("Hiện hộp thả nổi Drop Box gần chuột khi kéo file", isOn: $settings.enableFloatingDropBox)
+                    Toggle("Hiện Hộp tệp nổi gần chuột khi kéo tệp", isOn: $settings.enableFloatingDropBox)
                     if settings.enableFloatingDropBox {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("Giữ file bao lâu thì hiện Drop Box")
+                                Text("Giữ tệp bao lâu thì hiện Hộp tệp")
                                 Spacer()
                                 Text(String(format: "%.1f giây", settings.dropBoxHoldDelaySeconds))
                                     .foregroundStyle(.secondary)
                             }
                             Slider(value: $settings.dropBoxHoldDelaySeconds, in: 0.4...2.5, step: 0.1)
+                        }
+                    }
+                    HStack {
+                        Text("Màn hình khóa Luma (3 giao diện & lời bài hát)")
+                        Spacer()
+                        Button("Mở thử") {
+                            onClose()
+                            LockScreenPanelController.shared.show()
                         }
                     }
                 }

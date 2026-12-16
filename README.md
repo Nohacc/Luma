@@ -1,13 +1,16 @@
 # Luma
 
-A lightweight, native macOS Dynamic Island app built in **Swift 6** (SwiftUI + AppKit + macOS 26 `NSGlassEffectView` Liquid Glass).
+A lightweight, native macOS Dynamic Island app built in **Swift 6** (SwiftUI + AppKit + CoreAnimation `CADisplayLink` + macOS 26 `NSGlassEffectView` Liquid Glass).
 
 ## Features
-- **Seamless Notch Integration:** Pitch-black `#000000` when collapsed to blend into the MacBook notch (or compact floating pill on non-notched Macs / external displays), morphing smoothly via VSync `CADisplayLink` damped spring physics into translucent Liquid Glass when hovered.
-- **Non-Focus-Stealing:** Hovering or interacting with Luma never steals keyboard focus from your active apps.
-- **Music Hub:** Supports **Spotify** and **YouTube** (Safari & Chrome) with live progress scrubber, album art accent glow, and 6-bar equalizer.
-- **Timetable (`TKB`) & Exam Countdown (`Exams`):** Import `.ics` schedules with semester separation, school-week navigation, holiday (`EXDATE`) support, and 4-stage exam reminders (`7d`, `3d`, `1d`, `2h`).
-- **Floating Drop Box & Shelf:** Hold-to-appear floating Drop Box near your cursor when dragging files, drag-and-drop in/out, and AirDrop sharing.
+- **Seamless 120fps Notch Integration:** Pitch-black `#000000` when collapsed with spinning circular vinyl album art, live circular progress ring, and animated equalizer — morphing smoothly via VSync `CADisplayLink` damped spring physics into crystal-clear Liquid Glass when hovered, and auto-hiding in fullscreen apps/videos.
+- **Non-Focus-Stealing:** Hovering or clicking inside Luma never steals keyboard focus from your active apps (only enables keyboard focus when explicitly clicking the Clipboard search bar).
+- **Music Hub & 120fps Native Synced Lyrics:** Supports **Spotify**, **Apple Music**, and **YouTube** (Safari & Chrome) with native 120fps `CADisplayLink` sub-pixel progress scrubber, continuous-phase equalizer, album art ambient glow rim, and Spotify-style CoreText/CALayer synced lyrics via LRCLIB (click any line to seek, trackpad scroll to peek).
+- **3-Mode StandBy Lock Screen (`Gọn` · `Lời bài hát` · `Bìa nhạc`):** Syncs with macOS's native Aerial Lock Screen video/wallpaper, centered crystal-clear Liquid Glass music player, full synced lyrics column, full album art showcase, keyboard shortcuts (`Esc` unlock, `Space` play/pause, `←`/`→` track, `1`/`2`/`3` mode), and one-click Display Sleep.
+- **Notch System HUDs & Clipboard History (`Nhớ tạm`):** Sleek Volume & Brightness HUDs and Copy toast dropping directly under the notch, plus a searchable clipboard history tab (automatically ignores password manager concealed entries).
+- **Quick Front Camera Mirror:** One-click mirrored front camera preview right inside the island that turns off and releases the camera hardware the instant you close or switch tabs.
+- **Timetable (`TKB`) & Exam Countdown (`Lịch thi`):** Import `.ics` schedules with semester separation, school-week navigation, holiday (`EXDATE`) support, file manager, and 4-stage exam reminders (`7d`, `3d`, `1d`, `2h`).
+- **Floating Drop Box & Shelf (`Tệp`) with Native Quick Look:** Smart file-drag detection near your cursor (zero false triggers in games/text selection), file size & PDF page count / folder item badges, drag-and-drop in/out, AirDrop sharing, and `Space` Quick Look preview with automatic Drop Box dodging.
 
 ## Requirements
 - Apple Silicon Mac (`arm64`)

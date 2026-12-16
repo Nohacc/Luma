@@ -83,12 +83,16 @@ final class WindowDragNSView: NSView {
 struct NativeFileDragView: NSViewRepresentable {
     let url: URL
     let previewImage: NSImage
+    let onSingleClick: (() -> Void)?
+    let onDoubleClick: (() -> Void)?
     let onDragSucceeded: (() -> Void)?
 
     func makeNSView(context: Context) -> FileDragSourceNSView {
         let view = FileDragSourceNSView()
         view.fileURL = url
         view.previewImage = previewImage
+        view.onSingleClick = onSingleClick
+        view.onDoubleClick = onDoubleClick
         view.onDragSucceeded = onDragSucceeded
         return view
     }
@@ -96,6 +100,8 @@ struct NativeFileDragView: NSViewRepresentable {
     func updateNSView(_ nsView: FileDragSourceNSView, context: Context) {
         nsView.fileURL = url
         nsView.previewImage = previewImage
+        nsView.onSingleClick = onSingleClick
+        nsView.onDoubleClick = onDoubleClick
         nsView.onDragSucceeded = onDragSucceeded
     }
 }
@@ -103,6 +109,8 @@ struct NativeFileDragView: NSViewRepresentable {
 final class FileDragSourceNSView: NSView, NSDraggingSource {
     var fileURL: URL?
     var previewImage: NSImage?
+    var onSingleClick: (() -> Void)?
+    var onDoubleClick: (() -> Void)?
     var onDragSucceeded: (() -> Void)?
 
     private var downEvent: NSEvent?
@@ -140,8 +148,24 @@ final class FileDragSourceNSView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasDrag = didStartDrag
         downEvent = nil
         didStartDrag = false
+        guard !wasDrag else { return }
+
+        let pt = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(pt) else { return }
+
+        if event.clickCount >= 2 {
+            onDoubleClick?()
+        } else {
+            // Focus non-activating Drop Box panel on explicit card click so Spacebar triggers Quick Look immediately!
+            if let win = window, win is DraggableDropBoxPanel {
+                NSApp.activate()
+                win.makeKey()
+            }
+            onSingleClick?()
+        }
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {

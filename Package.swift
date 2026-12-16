@@ -19,7 +19,11 @@ let package = Package(
                 .linkedFramework("EventKit"),
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("UniformTypeIdentifiers"),
-                .linkedFramework("IOKit")
+                .linkedFramework("IOKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("QuickLookUI")
             ]
         )
     ]

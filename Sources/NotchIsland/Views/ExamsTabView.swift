@@ -53,14 +53,14 @@ struct ExamsTabView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
             Text(exams.classes.isEmpty
-                 ? "Kéo thả file Lịch Thi hoặc TKB (.ics) vào tai thỏ để hiện lịch & đồng hồ."
-                 : "Đã nạp \(exams.classes.count) buổi TKB. Thả thêm file Lịch Thi (.ics) khi có lịch thi mới.")
+                 ? "Kéo thả tệp Lịch thi hoặc TKB (.ics) vào tai thỏ để hiện lịch & đồng hồ."
+                 : "Đã nạp \(exams.classes.count) buổi TKB. Thả thêm tệp Lịch thi (.ics) khi có lịch thi mới.")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
             HStack(spacing: 10) {
                 Button(action: onImportICS) {
-                    Label("Nhập file .ics", systemImage: "doc.badge.plus")
+                    Label("Nhập tệp .ics", systemImage: "doc.badge.plus")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 12)

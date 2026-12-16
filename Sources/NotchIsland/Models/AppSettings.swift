@@ -2,10 +2,11 @@ import Foundation
 import Observation
 
 enum NotchTab: String, CaseIterable, Identifiable {
-    case music = "Music"
+    case music = "Nhạc"
     case tkb = "TKB"
-    case exams = "Exams"
-    case shelf = "Shelf"
+    case exams = "Lịch thi"
+    case shelf = "Tệp"
+    case clipboard = "Nhớ tạm"
 
     var id: String { rawValue }
 
@@ -15,6 +16,23 @@ enum NotchTab: String, CaseIterable, Identifiable {
         case .tkb: return "calendar"
         case .exams: return "graduationcap.fill"
         case .shelf: return "tray.and.arrow.down.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
+        }
+    }
+}
+
+enum LockScreenStyle: String, CaseIterable, Identifiable {
+    case widget = "Gọn"
+    case lyrics = "Lời bài hát"
+    case artwork = "Bìa nhạc"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .widget: return "rectangle.inset.bottomleading.filled"
+        case .lyrics: return "quote.bubble.fill"
+        case .artwork: return "photo.artframe"
         }
     }
 }
@@ -53,6 +71,20 @@ final class AppSettings {
     var calendarFilterKeyword: String {
         didSet { defaults.set(calendarFilterKeyword, forKey: "calendarFilterKeyword") }
     }
+    var enableNotchHUD: Bool {
+        didSet { defaults.set(enableNotchHUD, forKey: "enableNotchHUD") }
+    }
+    var enableClipboardMonitor: Bool {
+        didSet { defaults.set(enableClipboardMonitor, forKey: "enableClipboardMonitor") }
+    }
+    var lockScreenStyleRaw: String {
+        didSet { defaults.set(lockScreenStyleRaw, forKey: "lockScreenStyleRaw") }
+    }
+
+    var lockScreenStyle: LockScreenStyle {
+        get { LockScreenStyle(rawValue: lockScreenStyleRaw) ?? .widget }
+        set { lockScreenStyleRaw = newValue.rawValue }
+    }
 
     private init() {
         self.hoverOpenDelayMs = defaults.object(forKey: "hoverOpenDelayMs") as? Double ?? 0.0
@@ -64,5 +96,8 @@ final class AppSettings {
         self.dropBoxHoldDelaySeconds = defaults.object(forKey: "dropBoxHoldDelaySeconds") as? Double ?? 1.2
         self.enableCalendarSync = defaults.object(forKey: "enableCalendarSync") as? Bool ?? true
         self.calendarFilterKeyword = defaults.string(forKey: "calendarFilterKeyword") ?? "Lịch Thi"
+        self.enableNotchHUD = defaults.object(forKey: "enableNotchHUD") as? Bool ?? true
+        self.enableClipboardMonitor = defaults.object(forKey: "enableClipboardMonitor") as? Bool ?? true
+        self.lockScreenStyleRaw = defaults.string(forKey: "lockScreenStyleRaw") ?? LockScreenStyle.widget.rawValue
     }
 }

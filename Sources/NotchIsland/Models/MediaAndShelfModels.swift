@@ -3,6 +3,7 @@ import Foundation
 
 enum MediaSource: String, CaseIterable, Identifiable, Sendable {
     case spotify = "Spotify"
+    case appleMusic = "Apple Music"
     case youtubeSafari = "YouTube · Safari"
     case youtubeChrome = "YouTube · Chrome"
 
@@ -11,6 +12,7 @@ enum MediaSource: String, CaseIterable, Identifiable, Sendable {
     var shortLabel: String {
         switch self {
         case .spotify: return "Spotify"
+        case .appleMusic: return "Apple Music"
         case .youtubeSafari: return "YouTube · Safari"
         case .youtubeChrome: return "YouTube · Chrome"
         }
@@ -19,6 +21,7 @@ enum MediaSource: String, CaseIterable, Identifiable, Sendable {
     var iconName: String {
         switch self {
         case .spotify: return "waveform.circle.fill"
+        case .appleMusic: return "music.note"
         case .youtubeSafari: return "play.rectangle.fill"
         case .youtubeChrome: return "play.rectangle.fill"
         }
@@ -31,9 +34,22 @@ struct MediaState: Equatable, Sendable {
     var subtitle: String = ""
     var isPlaying: Bool = false
     var position: Double = 0
+    var positionAnchorDate: Date = Date()
     var duration: Double = 0
     var artworkURL: String? = nil
     var hasActiveTrack: Bool = false
+
+    func interpolatedPosition(at now: Date) -> Double {
+        guard duration > 0 else { return 0 }
+        guard isPlaying else { return min(max(position, 0), duration) }
+        let elapsed = max(0, now.timeIntervalSince(positionAnchorDate))
+        return min(max(position + elapsed, 0), duration)
+    }
+
+    func interpolatedProgress(at now: Date) -> Double {
+        guard duration > 0 else { return 0 }
+        return min(max(interpolatedPosition(at: now) / duration, 0), 1)
+    }
 
     var progress: Double {
         guard duration > 0 else { return 0 }
@@ -59,6 +75,7 @@ struct ShelfItem: Identifiable, Equatable {
     let name: String
     let isICS: Bool
     let isImage: Bool
+    let isDirectory: Bool
     let addedAt: Date
 
     init(url: URL) {
@@ -68,6 +85,8 @@ struct ShelfItem: Identifiable, Equatable {
         let ext = url.pathExtension.lowercased()
         self.isICS = (ext == "ics")
         self.isImage = ["png", "jpg", "jpeg", "webp", "heic", "gif", "tiff"].contains(ext)
+        let resVals = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        self.isDirectory = (resVals?.isDirectory == true) && (resVals?.isPackage != true)
         self.addedAt = Date()
     }
 

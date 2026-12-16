@@ -20,16 +20,22 @@ if [[ ! -f "$BIN_PATH" ]]; then
 fi
 
 echo "📦 Packaging $APP_BUNDLE..."
-rm -rf "$APP_BUNDLE"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
-cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
-chmod +x "$MACOS_DIR/$APP_NAME"
+STAGE_DIR="$(mktemp -d /tmp/LumaBuild.XXXXXX)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+STAGE_BUNDLE="$STAGE_DIR/$APP_NAME.app"
+STAGE_CONTENTS="$STAGE_BUNDLE/Contents"
+STAGE_MACOS="$STAGE_CONTENTS/MacOS"
+STAGE_RESOURCES="$STAGE_CONTENTS/Resources"
+
+mkdir -p "$STAGE_MACOS" "$STAGE_RESOURCES"
+cp -X "$BIN_PATH" "$STAGE_MACOS/$APP_NAME"
+chmod +x "$STAGE_MACOS/$APP_NAME"
 
 if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
-  cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+  cp -X "$ROOT_DIR/Resources/AppIcon.icns" "$STAGE_RESOURCES/AppIcon.icns"
 fi
 
-cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
+cat > "$STAGE_CONTENTS/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -65,12 +71,26 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>Luma cần quyền đọc Apple Calendar để hiển thị đếm ngược Lịch Thi trên Dynamic Island.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Luma cần quyền điều khiển Spotify, Safari và Chrome để hiển thị và điều khiển nhạc/YouTube trên Dynamic Island.</string>
+    <string>Luma cần quyền điều khiển Spotify, Apple Music, Safari và Chrome để hiển thị và điều khiển nhạc/YouTube trên Dynamic Island.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Luma cần quyền Camera để mở tính năng soi gương nhanh ngay dưới tai thỏ (tự tắt ngay khi đóng).</string>
 </dict>
 </plist>
 EOF
 
-echo "🔏 Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+xattr -cr "$STAGE_BUNDLE" 2>/dev/null || true
+
+SIGN_IDENTITY="${LUMA_SIGN_IDENTITY:-Luma Local Dev}"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY\""; then
+  echo "🔏 Signing $APP_NAME.app with persistent certificate ($SIGN_IDENTITY)..."
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$STAGE_BUNDLE"
+else
+  echo "🔏 Ad-hoc signing $APP_NAME.app (local cert '$SIGN_IDENTITY' not found)..."
+  codesign --force --deep --sign - "$STAGE_BUNDLE"
+fi
+
+rm -rf "$APP_BUNDLE"
+mkdir -p "$BUILD_DIR"
+ditto --norsrc "$STAGE_BUNDLE" "$APP_BUNDLE"
 
 echo "✅ Done! Built: $APP_BUNDLE"

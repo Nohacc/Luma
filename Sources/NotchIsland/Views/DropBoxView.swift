@@ -15,7 +15,7 @@ struct DropBoxView: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white.opacity(0.55))
 
-                    Text(shelf.items.isEmpty ? "Drop Box" : "Drop Box (\(shelf.items.count))")
+                    Text(shelf.items.isEmpty ? "Hộp tệp" : "Hộp tệp (\(shelf.items.count))")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.92))
                 }
@@ -27,7 +27,7 @@ struct DropBoxView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.up.to.line")
                             .font(.system(size: 9, weight: .bold))
-                        Text("Up to Notch")
+                        Text("Lên tai thỏ")
                             .font(.system(size: 9.5, weight: .medium))
                     }
                     .foregroundStyle(.white.opacity(0.84))
@@ -49,10 +49,10 @@ struct DropBoxView: View {
                     Image(systemName: "arrow.down.doc.fill")
                         .font(.system(size: 20))
                         .foregroundStyle(boxState.isDropTargeted ? Color.accentColor : .white.opacity(0.65))
-                    Text("Thả file vào đây")
+                    Text("Thả tệp vào đây")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.9))
-                    Text("Kéo file ra app khác để gửi tự động")
+                    Text("Kéo tệp ra ứng dụng khác để gửi nhanh")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.white.opacity(0.48))
                 }
@@ -107,10 +107,10 @@ struct DropBoxView: View {
 
                 Spacer()
 
-                Text("Clear")
+                Text("Xóa hết")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(shelf.items.isEmpty ? .white.opacity(0.3) : .white.opacity(0.84))
-                    .frame(width: 48, height: 24)
+                    .frame(width: 56, height: 24)
                     .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .frame(height: 26)
@@ -118,7 +118,7 @@ struct DropBoxView: View {
         .padding(.horizontal, 12)
         .padding(.top, 9)
         .padding(.bottom, 10)
-        .frame(width: 256, height: 184)
+        .frame(width: 266, height: 192)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(

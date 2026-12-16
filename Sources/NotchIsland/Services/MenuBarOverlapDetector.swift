@@ -4,13 +4,13 @@ import Foundation
 import Observation
 
 enum CollapsedLeftWingMode: Equatable {
-    case full       // Album art + mini equalizer (72pt)
-    case compact    // Mini album art only (32pt)
+    case full       // Album art thumbnail on left ear (38pt; waveform sits symmetrically on right ear!)
+    case compact    // Compact album art only (32pt)
     case hidden     // Flush with physical notch (0pt — zero overlap with long menu bars!)
 
     var width: CGFloat {
         switch self {
-        case .full: return 72
+        case .full: return 38
         case .compact: return 32
         case .hidden: return 0
         }

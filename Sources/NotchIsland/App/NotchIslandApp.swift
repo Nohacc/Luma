@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import QuickLookUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -26,6 +27,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = MenuBarOverlapDetector.shared
         NotchPanelController.shared.start()
         DropBoxPanelController.shared.start()
+        QuickLookPreviewController.shared.start()
+        SystemHUDMonitor.shared.start()
+        ClipboardStore.shared.start()
+        // Pre-warm Lock Screen wallpaper/Aerial & hidden window shortly after launch so first open is 120fps instant
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            LockScreenPanelController.shared.prewarm()
+        }
+    }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        true
+    }
+
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            QLPreviewPanel.shared().dataSource = QuickLookPreviewController.shared
+            QLPreviewPanel.shared().delegate = QuickLookPreviewController.shared
+        }
+    }
+
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            QLPreviewPanel.shared().dataSource = nil
+            QLPreviewPanel.shared().delegate = nil
+        }
     }
 
     private func setupStatusBarMenu() {
@@ -37,10 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
-        menu.addItem(withTitle: "Mở / Thu gọn Notch", action: #selector(toggleNotch), keyEquivalent: "n")
-        menu.addItem(withTitle: "Mở Drop Box nổi", action: #selector(openDropBox), keyEquivalent: "d")
+        menu.addItem(withTitle: "Mở / Thu gọn Luma", action: #selector(toggleNotch), keyEquivalent: "n")
+        menu.addItem(withTitle: "Mở Hộp tệp nổi", action: #selector(openDropBox), keyEquivalent: "d")
+        menu.addItem(withTitle: "Mở Màn hình khóa Luma", action: #selector(openLockScreen), keyEquivalent: "l")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Nhập lịch thi (.ics)...", action: #selector(importICS), keyEquivalent: "i")
+        menu.addItem(withTitle: "Nhập TKB / Lịch thi (.ics)...", action: #selector(importICS), keyEquivalent: "i")
         menu.addItem(withTitle: "Đồng bộ Apple Calendar", action: #selector(syncCalendar), keyEquivalent: "r")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Cài đặt...", action: #selector(openSettings), keyEquivalent: ",")
@@ -63,9 +90,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DropBoxPanelController.shared.showNearTopRightOrLastPosition()
     }
 
+    @objc private func openLockScreen() {
+        LockScreenPanelController.shared.toggle()
+    }
+
     @objc private func importICS() {
         let panel = NSOpenPanel()
-        panel.title = "Chọn file lịch thi (.ics)"
+        panel.title = "Chọn tệp TKB hoặc Lịch thi (.ics)"
         panel.allowedContentTypes = [UTType(filenameExtension: "ics") ?? .data]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false

@@ -6,31 +6,67 @@ struct MusicTabView: View {
     var exams: ExamStore
     var battery: BatteryMonitor
     var settings: AppSettings
+    var isVisible: Bool = true
     var onTapExamCard: () -> Void
 
-    @State private var isHoveringScrubber = false
     @State private var isDraggingScrubber = false
     @State private var dragFraction: Double = 0
+    @State private var showLyricsCard = false
     @Namespace private var sourceNamespace
+
+    private var lyrics: LyricsService { LyricsService.shared }
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             mediaColumn
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Priority: Upcoming Exam -> Today/Tomorrow's Class (TKB) -> StandBy Clock & Battery Glass Card
+            // Right card:
+            // - Way 1 (Cách 1): Default shows Exam / TKB / StandBy Clock; clicking the Lyrics pill flips smoothly to live synced lyrics!
             Group {
-                if let upcoming = exams.upcomingExams.first {
+                if showLyricsCard && media.state.hasActiveTrack {
+                    CompactLyricsPanel(
+                        media: media,
+                        lyrics: lyrics,
+                        lines: lyrics.lines,
+                        isSynced: lyrics.isSynced,
+                        isLoading: lyrics.isLoading,
+                        isActive: isVisible && showLyricsCard,
+                        isDraggingScrubber: isDraggingScrubber,
+                        dragFraction: dragFraction,
+                        accentColor: media.artworkAccentColor,
+                        onSeekToSeconds: { sec in
+                            if media.state.duration > 0 {
+                                media.seek(to: sec / media.state.duration)
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                } else if let upcoming = exams.upcomingExams.first {
                     nextExamGlanceCard(exam: upcoming)
+                        .transition(.opacity)
                 } else if let glance = exams.nextClassGlance {
                     todayClassGlanceCard(glance: glance)
+                        .transition(.opacity)
                 } else {
                     standByClockBatteryCard
+                        .transition(.opacity)
                 }
             }
             .frame(width: 214)
+            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showLyricsCard)
         }
         .frame(maxHeight: .infinity)
+        .onChange(of: media.state.title) { _, _ in
+            if showLyricsCard && media.state.hasActiveTrack {
+                lyrics.ensureLyrics(title: media.state.title, artist: media.state.subtitle, duration: media.state.duration)
+            }
+        }
+        .onChange(of: media.state.hasActiveTrack) { _, hasTrack in
+            if !hasTrack {
+                showLyricsCard = false
+            }
+        }
     }
 
     private var mediaColumn: some View {
@@ -38,8 +74,6 @@ struct MusicTabView: View {
             // Top row: Album Artwork + Track Info + Apple-style Compact 6-bar Equalizer
             HStack(alignment: .center, spacing: 11) {
                 albumArtwork
-                    .id(media.state.source.rawValue + (media.state.artworkURL ?? ""))
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
 
                 VStack(alignment: .leading, spacing: 3.5) {
                     VStack(alignment: .leading, spacing: 2.5) {
@@ -55,11 +89,9 @@ struct MusicTabView: View {
                                 .lineLimit(1)
                         }
                     }
-                    .id(media.state.source.rawValue + media.state.title)
-                    .transition(.opacity.combined(with: .offset(y: 4)))
 
                     // Source switcher pills (dimmed & disabled when source has no active video/track)
-                    HStack(spacing: 5) {
+                    HStack(spacing: 3.5) {
                         ForEach(media.availableSources) { src in
                             let selectable = media.isSourceSelectable(src)
                             let isSelected = selectable && (
@@ -69,16 +101,17 @@ struct MusicTabView: View {
                             Button {
                                 media.selectSource(src)
                             } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: src == .spotify ? "dot.radiowaves.left.and.right" : "play.fill")
-                                        .font(.system(size: 8.5, weight: .bold))
+                                HStack(spacing: 2) {
+                                    Image(systemName: sourceSymbol(src))
+                                        .font(.system(size: 7.5, weight: .bold))
                                     Text(media.displayLabel(for: src))
-                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .font(.system(size: 8.5, weight: .semibold))
                                         .lineLimit(1)
+                                        .fixedSize()
                                 }
                                 .foregroundStyle(sourceForeground(src, active: isSelected, selectable: selectable))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2.5)
                                 .background {
                                     if isSelected {
                                         Capsule()
@@ -105,7 +138,7 @@ struct MusicTabView: View {
                 // Apple iOS Dynamic Island compact 6-bar equalizer tinted with real album cover color
                 if settings.showMediaVisualizer && media.state.hasActiveTrack {
                     AudioWaveformView(
-                        isPlaying: media.state.isPlaying,
+                        isPlaying: media.state.isPlaying && isVisible,
                         barCount: 6,
                         maxHeight: 18,
                         barWidth: 2.4,
@@ -138,73 +171,25 @@ struct MusicTabView: View {
                 }
             }
 
-            // Silky-smooth draggable Scrubber + live Timestamps
-            VStack(spacing: 4) {
-                let displayedFraction = isDraggingScrubber ? dragFraction : media.state.progress
-                let displayedPosition = isDraggingScrubber ? (dragFraction * media.state.duration) : media.state.position
-                let activeBarHeight: CGFloat = (isHoveringScrubber || isDraggingScrubber) ? 6.5 : 4.0
-                let thumbSize: CGFloat = isDraggingScrubber ? 13 : (isHoveringScrubber ? 11 : 8)
-
-                GeometryReader { geo in
-                    let w = max(1, geo.size.width)
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(isHoveringScrubber || isDraggingScrubber ? 0.24 : 0.16))
-                            .frame(height: activeBarHeight)
-
-                        Capsule()
-                            .fill(media.state.hasActiveTrack ? media.artworkAccentColor : Color.white)
-                            .frame(width: max(0, w * displayedFraction), height: activeBarHeight)
-
-                        Circle()
-                            .fill(Color.white)
-                            .shadow(color: Color.black.opacity(0.4), radius: 3, y: 1)
-                            .frame(width: thumbSize, height: thumbSize)
-                            .offset(x: max(0, min(w - thumbSize, w * displayedFraction - thumbSize / 2)))
-
-                        // Native AppKit non-modal drag tracker so scrubbing glides smoothly at 60fps
-                        NativeScrubberOverlay(
-                            isEnabled: media.state.hasActiveTrack && media.state.duration > 0,
-                            onHoverChanged: { hovering in
-                                withAnimation(.easeOut(duration: 0.15)) {
-                                    isHoveringScrubber = hovering
-                                }
-                            },
-                            onScrubStart: { frac in
-                                isDraggingScrubber = true
-                                media.isScrubbing = true
-                                dragFraction = frac
-                            },
-                            onScrubChange: { frac in
-                                dragFraction = frac
-                            },
-                            onScrubEnd: { frac in
-                                dragFraction = frac
-                                media.seek(to: frac)
-                                isDraggingScrubber = false
-                                media.isScrubbing = false
-                            }
-                        )
-                    }
-                    .frame(height: 18)
-                    .animation(.easeOut(duration: 0.14), value: activeBarHeight)
-                    .animation(.easeOut(duration: 0.14), value: thumbSize)
-                    .animation(isDraggingScrubber ? nil : .linear(duration: 0.24), value: displayedFraction)
+            // True 60fps continuous sub-pixel Scrubber + live Timestamps (zero 1s jumping!)
+            LiveProgressScrubberView(
+                media: media,
+                fillColor: media.state.hasActiveTrack ? media.artworkAccentColor : Color.white,
+                idleTrackOpacity: 0.16,
+                timestampOpacity: 0.46,
+                barHeightIdle: 4.0,
+                barHeightActive: 6.5,
+                isActive: isVisible,
+                onDragFractionChanged: { dragging, frac in
+                    isDraggingScrubber = dragging
+                    dragFraction = frac
                 }
-                .frame(height: 18)
+            )
 
-                HStack {
-                    Text(MediaState.formatTime(displayedPosition))
-                        .foregroundStyle(isDraggingScrubber ? .white : .white.opacity(0.46))
-                    Spacer()
-                    Text(MediaState.formatTime(media.state.duration))
-                        .foregroundStyle(.white.opacity(0.46))
-                }
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-            }
-
-            // Playback Controls
-            HStack(spacing: 24) {
+            // Playback Controls + Cách 1 Lyrics Toggle Button
+            HStack(spacing: 20) {
+                // Subtle spacer balancing the Lyrics button on the right
+                Color.clear.frame(width: 26, height: 26)
                 Spacer()
                 Button {
                     media.previousTrack()
@@ -239,6 +224,35 @@ struct MusicTabView: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
+
+                // Toggle Lyrics <-> TKB/Exam/Clock card (Cách 1)
+                Button {
+                    guard media.state.hasActiveTrack else { return }
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                        showLyricsCard.toggle()
+                    }
+                    if showLyricsCard {
+                        lyrics.ensureLyrics(title: media.state.title, artist: media.state.subtitle, duration: media.state.duration)
+                    }
+                } label: {
+                    Image(systemName: showLyricsCard ? "quote.bubble.fill" : "quote.bubble")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(
+                            !media.state.hasActiveTrack
+                                ? .white.opacity(0.24)
+                                : (showLyricsCard ? Color.black : .white.opacity(0.78))
+                        )
+                        .frame(width: 26, height: 26)
+                        .background(
+                            showLyricsCard && media.state.hasActiveTrack
+                                ? Color.white
+                                : Color.white.opacity(media.state.hasActiveTrack ? 0.10 : 0.04),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(!media.state.hasActiveTrack)
+                .help(showLyricsCard ? "Quay về TKB / Đồng hồ" : "Hiện lời bài hát")
             }
         }
     }
@@ -247,10 +261,17 @@ struct MusicTabView: View {
     private var albumArtwork: some View {
         ZStack {
             if media.artworkImage != nil {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(media.artworkAccentColor.opacity(0.28))
-                    .frame(width: 52, height: 52)
-                    .blur(radius: 10)
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [media.artworkAccentColor.opacity(0.32), Color.clear],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 34
+                        )
+                    )
+                    .frame(width: 64, height: 64)
+                    .allowsHitTesting(false)
             }
 
             if let img = media.artworkImage {
@@ -280,6 +301,15 @@ struct MusicTabView: View {
                     )
             }
         }
+        .frame(width: 52, height: 52)
+    }
+
+    private func sourceSymbol(_ src: MediaSource) -> String {
+        switch src {
+        case .spotify: return "dot.radiowaves.left.and.right"
+        case .appleMusic: return "music.note"
+        case .youtubeSafari, .youtubeChrome: return "play.fill"
+        }
     }
 
     private func sourceForeground(_ src: MediaSource, active: Bool, selectable: Bool) -> Color {
@@ -287,6 +317,7 @@ struct MusicTabView: View {
         if !active { return .white.opacity(0.55) }
         switch src {
         case .spotify: return Color(red: 0.18, green: 0.88, blue: 0.45)
+        case .appleMusic: return Color(red: 1.0, green: 0.28, blue: 0.44)
         case .youtubeSafari, .youtubeChrome: return Color(red: 1.0, green: 0.35, blue: 0.32)
         }
     }
@@ -295,6 +326,7 @@ struct MusicTabView: View {
         if !active { return Color.white.opacity(0.06) }
         switch src {
         case .spotify: return Color(red: 0.12, green: 0.72, blue: 0.34).opacity(0.20)
+        case .appleMusic: return Color(red: 0.98, green: 0.22, blue: 0.38).opacity(0.22)
         case .youtubeSafari, .youtubeChrome: return Color(red: 1.0, green: 0.23, blue: 0.20).opacity(0.20)
         }
     }
@@ -561,5 +593,94 @@ struct MusicTabView: View {
         let fmt = DateFormatter()
         fmt.dateFormat = "dd/MM"
         return "\(dayName), \(fmt.string(from: date))"
+    }
+}
+
+/// Isolated, headerless, Equatable 120fps Lyrics panel for the Music tab right card:
+/// Skips diffing completely on every 0.25s progress tick unless the active lyric line actually changes!
+private struct CompactLyricsPanel: View {
+    var media: MediaMonitor
+    var lyrics: LyricsService
+    let lines: [LyricLine]
+    let isSynced: Bool
+    let isLoading: Bool
+    let isActive: Bool
+    let isDraggingScrubber: Bool
+    let dragFraction: Double
+    let accentColor: Color
+    let onSeekToSeconds: (Double) -> Void
+
+    var body: some View {
+        Group {
+            if isLoading {
+                VStack(spacing: 6) {
+                    Spacer()
+                    ProgressView().controlSize(.small).tint(.white)
+                    Text("Đang tải lời...")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if lines.isEmpty {
+                VStack(spacing: 5) {
+                    Spacer()
+                    Image(systemName: "music.mic")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.white.opacity(0.4))
+                    Text("Chưa có lời cho bài này")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .multilineTextAlignment(.center)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                SmoothLyricsView(
+                    media: media,
+                    lyrics: lyrics,
+                    lines: lines,
+                    fontSize: 11.5,
+                    lineSpacing: 8,
+                    horizontalPadding: 2,
+                    isActive: isActive,
+                    isDraggingScrubber: isDraggingScrubber,
+                    dragFraction: dragFraction,
+                    onSeekToSeconds: onSeekToSeconds
+                )
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            accentColor.opacity(0.12),
+                            Color.white.opacity(0.06),
+                            Color.white.opacity(0.03)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.32),
+                            accentColor.opacity(0.14),
+                            Color.white.opacity(0.06)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.85
+                )
+        )
     }
 }

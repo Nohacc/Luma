@@ -8,21 +8,45 @@ struct NotchRootView: View {
     var exams: ExamStore
     var battery: BatteryMonitor
     var shelf: ShelfStore
+    var hud: SystemHUDMonitor
+    var clipboard: ClipboardStore
     var settings: AppSettings
     var onOpenSettings: () -> Void
     var onShowDropBox: () -> Void
+    var onOpenLockScreen: () -> Void
 
     @Namespace private var tabNamespace
 
     var body: some View {
         // Synchronized with the GPU CAShapeLayer mask in NotchContainerNSView!
         ZStack(alignment: .top) {
-            // Collapsed strip
+            // Collapsed strip (hidden while expanded OR while a transient HUD/Toast banner is active)
             collapsedContent
                 .frame(width: vm.collapsedWidth, height: vm.collapsedHeight)
-                .opacity(vm.isExpanded ? 0 : 1)
-                .allowsHitTesting(!vm.isExpanded)
-                .animation(.easeOut(duration: vm.isExpanded ? 0.10 : 0.22), value: vm.isExpanded)
+                .opacity((vm.isExpanded || vm.hasTransientBanner) ? 0 : 1)
+                .allowsHitTesting(!vm.isExpanded && !vm.hasTransientBanner)
+                .animation(.easeOut(duration: (vm.isExpanded || vm.hasTransientBanner) ? 0.10 : 0.22), value: vm.isExpanded || vm.hasTransientBanner)
+
+            // Compact Transient Banner (Volume/Brightness HUD or Clipboard Toast below the physical notch!)
+            if !vm.isExpanded, let activeHUD = hud.activeHUD {
+                VStack(spacing: 0) {
+                    Spacer().frame(height: vm.hasPhysicalNotch ? min(vm.physicalNotchHeight, 32) : 14)
+                    NotchHUDBannerView(hud: activeHUD)
+                }
+                .frame(width: vm.bannerWidth, height: vm.bannerHeight, alignment: .top)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
+            } else if !vm.isExpanded, let toast = clipboard.activeToast {
+                VStack(spacing: 0) {
+                    Spacer().frame(height: vm.hasPhysicalNotch ? min(vm.physicalNotchHeight, 32) : 14)
+                    NotchClipboardToastView(toast: toast) {
+                        clipboard.dismissToastImmediately()
+                        vm.selectedTab = .clipboard
+                        NotchPanelController.shared.expand()
+                    }
+                }
+                .frame(width: vm.bannerWidth, height: vm.bannerHeight, alignment: .top)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
+            }
 
             // Expanded dashboard (smoothly fades & gently scales inside the GPU CABasicAnimation mask!)
             expandedContent
@@ -50,9 +74,23 @@ struct NotchRootView: View {
         }
         .onChange(of: media.artworkAccentColor) { _, newColor in
             NotchPanelController.shared.refreshAmbientTint(media.state.hasActiveTrack ? newColor : .white)
+            NotchPanelController.shared.refreshMediaGlowRim(
+                isPlaying: media.state.hasActiveTrack && media.state.isPlaying,
+                color: newColor
+            )
         }
         .onChange(of: media.state.hasActiveTrack) { _, hasTrack in
             NotchPanelController.shared.refreshAmbientTint(hasTrack ? media.artworkAccentColor : .white)
+            NotchPanelController.shared.refreshMediaGlowRim(
+                isPlaying: hasTrack && media.state.isPlaying,
+                color: media.artworkAccentColor
+            )
+        }
+        .onChange(of: media.state.isPlaying) { _, playing in
+            NotchPanelController.shared.refreshMediaGlowRim(
+                isPlaying: media.state.hasActiveTrack && playing,
+                color: media.artworkAccentColor
+            )
         }
     }
 
@@ -60,68 +98,111 @@ struct NotchRootView: View {
 
     private var collapsedContent: some View {
         let leftMode = MenuBarOverlapDetector.shared.leftWingMode
+        let showLeftArt = media.state.hasActiveTrack && leftMode != .hidden
+        let showRightWave = media.state.hasActiveTrack && settings.showMediaVisualizer
+        let upcomingExam = exams.upcomingExams.first
+        let wingWidth = max(vm.collapsedLeftWingWidth, vm.collapsedRightWingWidth)
+
         return HStack(spacing: 0) {
-            if media.state.hasActiveTrack && leftMode != .hidden {
-                HStack(spacing: 6) {
+            // Left ear: crisp album artwork thumbnail (mirrors right-side waveform symmetrically!)
+            HStack(spacing: 0) {
+                if showLeftArt {
                     miniAlbumThumb
-                    if leftMode == .full && settings.showMediaVisualizer {
-                        AudioWaveformView(
-                            isPlaying: media.state.isPlaying,
-                            barCount: 5,
-                            maxHeight: 13,
-                            barWidth: 2.0,
-                            spacing: 2.0,
-                            accentColor: media.artworkAccentColor
-                        )
-                    }
+                        .padding(.leading, vm.hasPhysicalNotch ? 10 : 9)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
-                .padding(.leading, vm.hasPhysicalNotch ? 12 : 10)
-                .frame(width: vm.collapsedLeftWingWidth, alignment: .leading)
-                .transition(.opacity)
+                Spacer(minLength: 0)
             }
+            .frame(width: wingWidth)
 
             Spacer(minLength: vm.hasPhysicalNotch ? vm.physicalNotchWidth : 20)
 
-            if let exam = exams.upcomingExams.first {
-                let urgency = exam.urgency()
-                Text(exam.compactPillText())
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(urgency.accentColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(urgency.accentColor.opacity(0.16), in: Capsule())
-                    .overlay(Capsule().stroke(urgency.accentColor.opacity(0.35), lineWidth: 0.6))
-                    .lineLimit(1)
-                    .padding(.trailing, vm.hasPhysicalNotch ? 14 : 10)
+            // Right ear: glowing audio equalizer waveform (+ exam countdown pill when upcoming exam exists)
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+
+                if let exam = upcomingExam {
+                    let urgency = exam.urgency()
+                    Text(exam.compactPillText())
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(urgency.accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(urgency.accentColor.opacity(0.16), in: Capsule())
+                        .overlay(Capsule().stroke(urgency.accentColor.opacity(0.35), lineWidth: 0.6))
+                        .lineLimit(1)
+                }
+
+                if showRightWave {
+                    AudioWaveformView(
+                        isPlaying: media.state.isPlaying && !vm.isExpanded,
+                        barCount: 5,
+                        maxHeight: 14,
+                        barWidth: 2.2,
+                        spacing: 2.2,
+                        accentColor: media.artworkAccentColor
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                }
             }
+            .padding(.trailing, vm.hasPhysicalNotch ? 11 : 9)
+            .frame(width: wingWidth)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
     private var miniAlbumThumb: some View {
-        if let img = media.artworkImage {
-            Image(nsImage: img)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: 18, height: 18)
-                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-        } else {
-            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color.purple.opacity(0.8), Color.blue.opacity(0.8)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 18, height: 18)
-                .overlay(
-                    Image(systemName: "music.note")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                )
+        let shouldSpin = media.state.isPlaying && !vm.isExpanded
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldSpin)) { timeline in
+            let angle = shouldSpin
+                ? Angle.degrees((timeline.date.timeIntervalSinceReferenceDate * 36.0).truncatingRemainder(dividingBy: 360.0))
+                : .zero
+
+            ZStack {
+                if let img = media.artworkImage {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 21, height: 21)
+                        .clipShape(Circle())
+                } else {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.purple.opacity(0.85), Color.blue.opacity(0.85)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 21, height: 21)
+                        .overlay(
+                            Image(systemName: "music.note")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.white)
+                        )
+                }
+
+                // Subtle vinyl center pinhole
+                Circle()
+                    .fill(Color.black.opacity(0.75))
+                    .frame(width: 3.4, height: 3.4)
+            }
+            .rotationEffect(angle)
+            .overlay {
+                // Live circular progress ring tracing clockwise from 12 o'clock (0% -> 100%)
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.18), lineWidth: 1.5)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(media.state.duration > 0 ? media.state.interpolatedProgress(at: timeline.date) : 1.0))
+                        .stroke(media.artworkAccentColor, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 22.5, height: 22.5)
+            }
         }
+        .frame(width: 24, height: 24)
     }
 
     // MARK: - Expanded State
@@ -154,6 +235,36 @@ struct NotchRootView: View {
                 Spacer()
 
                 HStack(spacing: 6) {
+                    Button(action: onOpenLockScreen) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .frame(width: 26, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mở Màn hình khóa Luma")
+
+                    Button {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                            vm.isCameraMirrorOpen.toggle()
+                        }
+                        NotchPanelController.shared.refreshNotchShape(animated: true)
+                        if vm.isCameraMirrorOpen {
+                            CameraMirrorManager.shared.start()
+                        } else {
+                            CameraMirrorManager.shared.stop()
+                        }
+                    } label: {
+                        Image(systemName: vm.isCameraMirrorOpen ? "camera.fill" : "camera")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(vm.isCameraMirrorOpen ? Color.green : .white.opacity(0.75))
+                            .frame(width: 26, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(vm.isCameraMirrorOpen ? "Tắt camera soi gương" : "Soi camera trước")
+
                     Button(action: onOpenSettings) {
                         Image(systemName: "gearshape")
                             .font(.system(size: 12.5, weight: .medium))
@@ -174,29 +285,39 @@ struct NotchRootView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(vm.isPinned ? "Bỏ ghim Notch" : "Ghim mở Notch")
+                    .help(vm.isPinned ? "Bỏ ghim Luma" : "Ghim mở Luma")
                 }
             }
             .padding(.horizontal, 26)
             .frame(height: vm.hasPhysicalNotch ? min(vm.physicalNotchHeight, 32) : 28)
+            .zIndex(10)
 
             // Native macOS-style sliding segmented tab bar
             HStack(spacing: 10) {
-                if vm.selectedTab == .music {
+                if vm.isCameraMirrorOpen || vm.selectedTab == .music || vm.selectedTab == .clipboard {
                     Spacer(minLength: 0)
                 }
 
-                HStack(spacing: 3) {
+                HStack(spacing: 2.5) {
                     ForEach(NotchTab.allCases) { tab in
-                        let active = (vm.selectedTab == tab)
+                        let active = (!vm.isCameraMirrorOpen && vm.selectedTab == tab)
                         Button {
+                            let wasCameraOpen = vm.isCameraMirrorOpen
+                            if tab != .clipboard {
+                                NotchPanelController.shared.releaseTextInputFocus()
+                            }
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
                                 vm.selectedTab = tab
+                                vm.isCameraMirrorOpen = false
+                            }
+                            if wasCameraOpen {
+                                CameraMirrorManager.shared.stop()
+                                NotchPanelController.shared.refreshNotchShape(animated: true)
                             }
                         } label: {
                             HStack(spacing: 4) {
                                 Text(tab.rawValue)
-                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
                                 if tab == .shelf && !shelf.items.isEmpty {
                                     Text("\(shelf.items.count)")
                                         .font(.system(size: 9.5, weight: .bold))
@@ -206,7 +327,7 @@ struct NotchRootView: View {
                                 }
                             }
                             .foregroundStyle(active ? Color.black : Color.white.opacity(0.72))
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, 11)
                             .padding(.vertical, 5)
                             .background {
                                 if active {
@@ -243,7 +364,7 @@ struct NotchRootView: View {
 
                 Spacer(minLength: 0)
 
-                if vm.selectedTab == .exams || vm.selectedTab == .tkb {
+                if !vm.isCameraMirrorOpen && (vm.selectedTab == .exams || vm.selectedTab == .tkb) {
                     HStack(spacing: 6) {
                         Button {
                             importICSFile()
@@ -260,7 +381,7 @@ struct NotchRootView: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .help("Nhập TKB hoặc Lịch thi từ file .ics")
+                        .help("Nhập TKB hoặc Lịch thi từ tệp .ics")
 
                         Button {
                             exams.syncFromAppleCalendar()
@@ -274,11 +395,11 @@ struct NotchRootView: View {
                         .buttonStyle(.plain)
                         .help("Đồng bộ từ Apple Calendar")
                     }
-                } else if vm.selectedTab == .shelf {
+                } else if !vm.isCameraMirrorOpen && vm.selectedTab == .shelf {
                     Button {
                         onShowDropBox()
                     } label: {
-                        Label("Drop Box", systemImage: "rectangle.portrait.and.arrow.right")
+                        Label("Hộp tệp", systemImage: "rectangle.portrait.and.arrow.right")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.9))
                             .padding(.horizontal, 8)
@@ -286,48 +407,64 @@ struct NotchRootView: View {
                             .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help("Mở hộp thả nổi Drop Box")
+                    .help("Mở Hộp tệp nổi")
                 }
             }
             .padding(.horizontal, 24)
             .padding(.top, 2)
             .padding(.bottom, 10)
+            .zIndex(10)
 
-            // Active Tab Content (smooth crossfade inside fixed frame)
+            // Active Tab Content (or Quick Front Camera Mirror)
             ZStack {
-                switch vm.selectedTab {
-                case .music:
-                    MusicTabView(
-                        media: media,
-                        exams: exams,
-                        battery: battery,
-                        settings: settings,
-                        onTapExamCard: {
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                                vm.selectedTab = exams.upcomingExams.isEmpty && !exams.classes.isEmpty ? .tkb : .exams
-                            }
+                if vm.isCameraMirrorOpen {
+                    CameraMirrorView(camera: CameraMirrorManager.shared) {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                            vm.isCameraMirrorOpen = false
                         }
-                    )
-                    .transition(.opacity)
-                case .tkb:
-                    TKBTabView(
-                        exams: exams,
-                        onImportICS: importICSFile
-                    )
-                    .transition(.opacity)
-                case .exams:
-                    ExamsTabView(
-                        exams: exams,
-                        onImportICS: importICSFile
-                    )
-                    .transition(.opacity)
-                case .shelf:
-                    ShelfTabView(
-                        shelf: shelf,
-                        exams: exams,
-                        onShowDropBox: onShowDropBox
-                    )
-                    .transition(.opacity)
+                        CameraMirrorManager.shared.stop()
+                        NotchPanelController.shared.refreshNotchShape(animated: true)
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                } else {
+                    switch vm.selectedTab {
+                    case .music:
+                        MusicTabView(
+                            media: media,
+                            exams: exams,
+                            battery: battery,
+                            settings: settings,
+                            isVisible: vm.isExpanded && !vm.isCameraMirrorOpen,
+                            onTapExamCard: {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                                    vm.selectedTab = exams.upcomingExams.isEmpty && !exams.classes.isEmpty ? .tkb : .exams
+                                }
+                            }
+                        )
+                        .transition(.opacity)
+                    case .tkb:
+                        TKBTabView(
+                            exams: exams,
+                            onImportICS: importICSFile
+                        )
+                        .transition(.opacity)
+                    case .exams:
+                        ExamsTabView(
+                            exams: exams,
+                            onImportICS: importICSFile
+                        )
+                        .transition(.opacity)
+                    case .shelf:
+                        ShelfTabView(
+                            shelf: shelf,
+                            exams: exams,
+                            onShowDropBox: onShowDropBox
+                        )
+                        .transition(.opacity)
+                    case .clipboard:
+                        ClipboardTabView(store: clipboard)
+                            .transition(.opacity)
+                    }
                 }
             }
             .padding(.horizontal, 24)
@@ -338,7 +475,7 @@ struct NotchRootView: View {
     private func importICSFile() {
         vm.isModalOpen = true
         let panel = NSOpenPanel()
-        panel.title = "Chọn file lịch thi (.ics)"
+        panel.title = "Chọn tệp TKB hoặc Lịch thi (.ics)"
         panel.allowedContentTypes = [UTType(filenameExtension: "ics") ?? .data]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false

@@ -127,7 +127,7 @@ struct TKBTabView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "trash")
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text("Xóa file")
+                            Text("Xóa tệp")
                                 .font(.system(size: 9.5, weight: .medium))
                         }
                         .foregroundStyle(.white.opacity(0.76))
@@ -137,7 +137,7 @@ struct TKBTabView: View {
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("Xem danh sách file .ics đã nhập và chọn file để xóa")
+                    .help("Xem danh sách tệp .ics đã nhập và chọn tệp để xóa")
                 }
 
                 // Row 2: 7-day strip showing exact calendar date of the selected week (e.g. T2 25, T3 26...)
@@ -222,7 +222,7 @@ struct TKBTabView: View {
     private var fileManagerView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Quản lý file .ics đã nhập")
+                Text("Quản lý tệp .ics đã nhập")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
 
@@ -265,7 +265,7 @@ struct TKBTabView: View {
                 if exams.availableSemesters.isEmpty {
                     VStack(spacing: 4) {
                         Spacer()
-                        Text("Chưa có file .ics nào được lưu")
+                        Text("Chưa có tệp .ics nào được lưu")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.6))
                         Spacer()
@@ -478,12 +478,12 @@ struct TKBTabView: View {
             Text("Chưa có Thời khóa biểu")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
-            Text("Kéo thả file HCMIU_TKB_CaNhan (.ics) vào tai thỏ hoặc bấm + .ics.")
+            Text("Kéo thả tệp TKB (.ics) vào tai thỏ hoặc bấm + .ics.")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
             Button(action: onImportICS) {
-                Label("Nhập file TKB (.ics)", systemImage: "doc.badge.plus")
+                Label("Nhập tệp TKB (.ics)", systemImage: "doc.badge.plus")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 12)

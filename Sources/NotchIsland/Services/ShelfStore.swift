@@ -12,7 +12,10 @@ final class ShelfStore {
 
     var items: [ShelfItem] = []
     var thumbnails: [UUID: NSImage] = [:]
+    var metaSubtitles: [UUID: String] = [:]
     var loadingItemIDs: Set<UUID> = []
+    var selectedItemID: UUID? = nil
+    var hoveredItemID: UUID? = nil
     var lastDropPulseAt: Date = .distantPast
     var isDropBoxPinnedOpen: Bool = false
 
@@ -39,7 +42,10 @@ final class ShelfStore {
     func remove(id: UUID) {
         items.removeAll { $0.id == id }
         thumbnails.removeValue(forKey: id)
+        metaSubtitles.removeValue(forKey: id)
         loadingItemIDs.remove(id)
+        if selectedItemID == id { selectedItemID = items.first?.id }
+        if hoveredItemID == id { hoveredItemID = nil }
         if items.isEmpty {
             isDropBoxPinnedOpen = false
         }
@@ -48,7 +54,10 @@ final class ShelfStore {
     func clear() {
         items.removeAll()
         thumbnails.removeAll()
+        metaSubtitles.removeAll()
         loadingItemIDs.removeAll()
+        selectedItemID = nil
+        hoveredItemID = nil
         isDropBoxPinnedOpen = false
     }
 
@@ -79,12 +88,19 @@ final class ShelfStore {
         thumbnails[item.id]
     }
 
+    func metaSubtitle(for item: ShelfItem) -> String? {
+        metaSubtitles[item.id]
+    }
+
     func isLoading(_ item: ShelfItem) -> Bool {
         loadingItemIDs.contains(item.id)
     }
 
     /// Instant crisp SF Symbol + tint color by file extension (0ms, zero LaunchServices stalls!)
     func symbolStyle(for item: ShelfItem) -> (symbol: String, color: Color) {
+        if item.isDirectory {
+            return ("folder.fill", Color(red: 0.30, green: 0.72, blue: 1.0))
+        }
         let ext = item.url.pathExtension.lowercased()
         switch ext {
         case "ics":
@@ -130,27 +146,63 @@ final class ShelfStore {
         let url = item.url
         let itemId = item.id
         let isImage = item.isImage
+        let isDirectory = item.isDirectory
 
         Task.detached(priority: .userInitiated) {
+            let meta = Self.computeMetaSubtitle(url: url, isDirectory: isDirectory)
             if isImage, let cgThumb = Self.makeFastThumbnail(url: url, maxPixelSize: 160) {
                 try? await Task.sleep(for: .milliseconds(90))
                 await MainActor.run {
                     let img = NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width / 2, height: cgThumb.height / 2))
                     withAnimation(.easeOut(duration: 0.22)) {
                         ShelfStore.shared.thumbnails[itemId] = img
+                        if let meta { ShelfStore.shared.metaSubtitles[itemId] = meta }
                         ShelfStore.shared.loadingItemIDs.remove(itemId)
                     }
                 }
             } else {
                 // Brief intentional smooth shimmer settle for non-image files (.txt, .ics, .pdf...)
-                try? await Task.sleep(for: .milliseconds(220))
+                try? await Task.sleep(for: .milliseconds(180))
                 await MainActor.run {
                     withAnimation(.easeOut(duration: 0.20)) {
+                        if let meta { ShelfStore.shared.metaSubtitles[itemId] = meta }
                         _ = ShelfStore.shared.loadingItemIDs.remove(itemId)
                     }
                 }
             }
         }
+    }
+
+    nonisolated private static func computeMetaSubtitle(url: URL, isDirectory: Bool) -> String? {
+        if isDirectory {
+            if let contents = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
+                let visibleCount = contents.filter { !$0.hasPrefix(".") }.count
+                return visibleCount == 0 ? "Thư mục trống" : "\(visibleCount) mục"
+            }
+            return "Thư mục"
+        }
+
+        let sizeStr: String? = {
+            guard let vals = try? url.resourceValues(forKeys: [.fileSizeKey]),
+                  let byteCount = vals.fileSize else { return nil }
+            let fmt = ByteCountFormatter()
+            fmt.countStyle = .file
+            fmt.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
+            fmt.isAdaptive = true
+            return fmt.string(fromByteCount: Int64(byteCount))
+        }()
+
+        if url.pathExtension.lowercased() == "pdf" {
+            let pageCount = CGPDFDocument(url as CFURL)?.numberOfPages ?? 0
+            if pageCount > 0 {
+                if let sizeStr {
+                    return "\(sizeStr) · \(pageCount) tr."
+                }
+                return "\(pageCount) trang"
+            }
+        }
+
+        return sizeStr
     }
 
     nonisolated private static func makeFastThumbnail(url: URL, maxPixelSize: Int) -> CGImage? {

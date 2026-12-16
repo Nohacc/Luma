@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import ApplicationServices
 import Observation
 import QuartzCore
 import SwiftUI
@@ -17,6 +18,7 @@ final class NotchViewModel {
     var isModalOpen: Bool = false
     var isDropTargeted: Bool = false
     var isHiddenForFullscreen: Bool = false
+    var isCameraMirrorOpen: Bool = false
 
     let canvasWidth: CGFloat = 620
     let canvasHeight: CGFloat = 320
@@ -25,7 +27,7 @@ final class NotchViewModel {
 
     var expandedHeight: CGFloat {
         let topClearance = hasPhysicalNotch ? min(physicalNotchHeight, 32) : 14
-        return topClearance + 228
+        return topClearance + (isCameraMirrorOpen ? 256 : 228)
     }
 
     var collapsedLeftWingWidth: CGFloat {
@@ -34,9 +36,14 @@ final class NotchViewModel {
     }
 
     var collapsedRightWingWidth: CGFloat {
+        let hasWave = MediaMonitor.shared.state.hasActiveTrack && AppSettings.shared.showMediaVisualizer
         if let exam = ExamStore.shared.upcomingExams.first {
             let text = exam.compactPillText()
-            return max(74, CGFloat(text.count) * 6.8 + 20)
+            let pillW = max(72, CGFloat(text.count) * 6.8 + 18)
+            return hasWave ? (pillW + 28) : pillW
+        }
+        if hasWave {
+            return 38
         }
         return 0
     }
@@ -45,18 +52,30 @@ final class NotchViewModel {
         let base = hasPhysicalNotch ? physicalNotchWidth : 156
         let left = collapsedLeftWingWidth
         let right = collapsedRightWingWidth
-        // Keep the collapsed pill symmetrical around the physical notch ONLY by as much as each side needs,
-        // so when left wing shrinks to 0 (e.g. on Chrome), the left edge hugs the physical notch tightly!
-        let maxWing = max(left, right)
-        let symmetryPad: CGFloat = maxWing > 0 ? 12 : 0
         if left == 0 && right == 0 {
             return base
         }
-        // Only expand width symmetrically when left is allowed; if left is hidden due to menu overlap, stay tight!
-        if left == 0 && right > 0 {
-            return base + right * 2
-        }
-        return base + left + right + symmetryPad
+        // Keep the collapsed island optically symmetrical around the physical camera notch:
+        // Left ear shows crisp album artwork, Right ear shows glowing audio waveform!
+        let symmetricWing = max(left, right)
+        return base + symmetricWing * 2
+    }
+
+    var hasTransientBanner: Bool {
+        !isExpanded && (SystemHUDMonitor.shared.activeHUD != nil || ClipboardStore.shared.activeToast != nil)
+    }
+
+    var bannerWidth: CGFloat {
+        if SystemHUDMonitor.shared.activeHUD != nil { return 344 }
+        if ClipboardStore.shared.activeToast != nil { return 372 }
+        return collapsedWidth
+    }
+
+    var bannerHeight: CGFloat {
+        let topClearance = hasPhysicalNotch ? min(physicalNotchHeight, 32) : 14
+        if SystemHUDMonitor.shared.activeHUD != nil { return topClearance + 46 }
+        if ClipboardStore.shared.activeToast != nil { return topClearance + 56 }
+        return collapsedHeight
     }
 
     var collapsedHeight: CGFloat {
@@ -66,10 +85,11 @@ final class NotchViewModel {
     private init() {}
 }
 
-/// Strictly non-key panel that NEVER gets clamped below the menu bar by AppKit
-/// and NEVER steals keyboard focus from Safari, Orca, VS Code, or any active app.
+/// Strictly non-key panel by default so hovering/clicking NEVER steals keyboard focus from Safari, Orca, etc.
+/// Only temporarily accepts key focus when the user explicitly clicks the Clipboard search input.
 final class NonStealingNotchPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    var allowKeyForTextInput: Bool = false
+    override var canBecomeKey: Bool { allowKeyForTextInput }
     override var canBecomeMain: Bool { false }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
@@ -82,7 +102,7 @@ final class NonStealingNotchPanel: NSPanel {
 ///   and pauses automatically (`0%` idle CPU) once settled!
 /// - Smoothly interruptible mid-flight, zero CoreAnimation CGPath snapping bugs, zero SwiftUI re-layout!
 final class NotchContainerNSView: NSView {
-    var activeSizeProvider: (() -> (size: CGSize, topOffset: CGFloat, isExpanded: Bool, hasPhysicalNotch: Bool))?
+    var activeSizeProvider: (() -> (size: CGSize, topOffset: CGFloat, isExpanded: Bool, isBanner: Bool, hasPhysicalNotch: Bool))?
     var onFilesDropped: (([URL]) -> Void)?
     var onDropHoverChanged: ((Bool) -> Void)?
 
@@ -91,9 +111,15 @@ final class NotchContainerNSView: NSView {
     private let ambientMaskLayer = CAShapeLayer()
     private let borderGradientLayer = CAGradientLayer()
     private let borderMaskLayer = CAShapeLayer()
+    private let progressBorderLayer = CAShapeLayer()
+    private let progressOuterGlowLayer = CAShapeLayer()
     private let contentMaskLayer = CAShapeLayer()
     private let glassMaskLayer = CAShapeLayer()
     private var liquidGlassView: NSView?
+    private var currentProgressActive: Bool = false
+    private var currentProgressFraction: CGFloat = 0
+    private var curGlowAlpha: CGFloat = 0
+    private var targetGlowAlpha: CGFloat = 0
 
     // VSync Spring Physics State
     private var displayLink: CADisplayLink?
@@ -148,7 +174,8 @@ final class NotchContainerNSView: NSView {
             glass.tintColor = NSColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 0.06)
             glass.wantsLayer = true
             glass.layer?.mask = glassMaskLayer
-            glass.alphaValue = 0
+            glass.layer?.opacity = 0
+            glass.isHidden = true
             addSubview(glass)
             self.liquidGlassView = glass
         } else {
@@ -159,7 +186,8 @@ final class NotchContainerNSView: NSView {
             blur.state = .active
             blur.wantsLayer = true
             blur.layer?.mask = glassMaskLayer
-            blur.alphaValue = 0
+            blur.layer?.opacity = 0
+            blur.isHidden = true
             addSubview(blur)
             self.liquidGlassView = blur
         }
@@ -199,6 +227,25 @@ final class NotchContainerNSView: NSView {
         borderGradientLayer.zPosition = 100
         layer?.addSublayer(borderGradientLayer)
 
+        // 5. Full glowing ambient rim driven directly by 120fps CADisplayLink (zero offscreen shadow blur lag!)
+        progressOuterGlowLayer.fillColor = NSColor.clear.cgColor
+        progressOuterGlowLayer.strokeColor = NSColor(red: 0.22, green: 0.88, blue: 0.50, alpha: 0.22).cgColor
+        progressOuterGlowLayer.lineWidth = 4.2
+        progressOuterGlowLayer.lineCap = .round
+        progressOuterGlowLayer.opacity = 0
+        progressOuterGlowLayer.zPosition = 104
+        layer?.addSublayer(progressOuterGlowLayer)
+
+        progressBorderLayer.fillColor = NSColor.clear.cgColor
+        progressBorderLayer.strokeColor = NSColor(red: 0.22, green: 0.88, blue: 0.50, alpha: 0.72).cgColor
+        progressBorderLayer.lineWidth = 1.35
+        progressBorderLayer.lineCap = .round
+        progressBorderLayer.strokeStart = 0
+        progressBorderLayer.strokeEnd = 1.0
+        progressBorderLayer.opacity = 0
+        progressBorderLayer.zPosition = 105
+        layer?.addSublayer(progressBorderLayer)
+
         registerForDraggedTypes([
             .fileURL,
             NSPasteboard.PasteboardType("NSFilenamesPboardType")
@@ -227,6 +274,28 @@ final class NotchContainerNSView: NSView {
         addSubview(maskWrapper)
         borderGradientLayer.removeFromSuperlayer()
         layer?.addSublayer(borderGradientLayer)
+        progressOuterGlowLayer.removeFromSuperlayer()
+        layer?.addSublayer(progressOuterGlowLayer)
+        progressBorderLayer.removeFromSuperlayer()
+        layer?.addSublayer(progressBorderLayer)
+    }
+
+    func updateMediaGlowRim(isPlaying: Bool, color: NSColor) {
+        currentProgressActive = isPlaying
+        targetGlowAlpha = isPlaying ? 1.0 : 0.0
+        let srgb = color.usingColorSpace(.sRGB) ?? NSColor.systemGreen
+        let innerCG = srgb.withAlphaComponent(0.72).cgColor
+        let outerCG = srgb.withAlphaComponent(0.20).cgColor
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        progressBorderLayer.strokeColor = innerCG
+        progressOuterGlowLayer.strokeColor = outerCG
+        CATransaction.commit()
+
+        ensureDisplayLink()
+        lastFrameTimestamp = 0
+        displayLink?.isPaused = false
     }
 
     func updateAmbientTint(color: NSColor?) {
@@ -239,6 +308,11 @@ final class NotchContainerNSView: NSView {
             NSColor.clear.cgColor
         ]
         CATransaction.commit()
+    }
+
+    var isAnimating: Bool {
+        guard let link = displayLink else { return false }
+        return !link.isPaused
     }
 
     private func ensureDisplayLink() {
@@ -268,10 +342,11 @@ final class NotchContainerNSView: NSView {
         // Flush at top edge (0px gap!) so the physical black camera notch merges 100% seamlessly
         // into the solid black island while all 4 outer corners stay cleanly rounded!
         targetTopOffset = info.hasPhysicalNotch ? 0 : 6
-        targetTopR = info.isExpanded ? 18 : 11
-        targetBotR = info.isExpanded ? 26 : 14
+        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 11)
+        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 14)
         targetDipDepth = 0
-        targetShadow = info.isExpanded ? 0.36 : 0.0
+        targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : 0.0)
+        // Banner stays sleek deep black like Notchy HUD/Toast; Expanded morphs into translucent Liquid Glass!
         targetExpandProgress = info.isExpanded ? 1.0 : 0.0
 
         CATransaction.begin()
@@ -321,8 +396,8 @@ final class NotchContainerNSView: NSView {
         }
         lastFrameTimestamp = now
 
-        let stiffness: CGFloat = isExpandingMotion ? 310 : 380
-        let damping: CGFloat = isExpandingMotion ? 26.5 : 35.0
+        let stiffness: CGFloat = isExpandingMotion ? 340 : 420
+        let damping: CGFloat = isExpandingMotion ? 29.5 : 37.0
 
         stepScalar(value: &curW, velocity: &velW, target: targetW, stiffness: stiffness, damping: damping, dt: dt)
         stepScalar(value: &curH, velocity: &velH, target: targetH, stiffness: stiffness, damping: damping, dt: dt)
@@ -332,6 +407,8 @@ final class NotchContainerNSView: NSView {
         stepScalar(value: &curTopOffset, velocity: &velTopOffset, target: targetTopOffset, stiffness: stiffness, damping: damping, dt: dt)
         curShadow += (targetShadow - curShadow) * min(1.0, dt * 14.0)
         curExpandProgress += (targetExpandProgress - curExpandProgress) * min(1.0, dt * 15.0)
+        // Smooth exponential 120fps fade for the glowing playback rim on Play/Pause
+        curGlowAlpha += (targetGlowAlpha - curGlowAlpha) * (1.0 - exp(-dt * 6.8))
 
         let settled =
             abs(curW - targetW) < 0.25 && abs(velW) < 0.5 &&
@@ -340,7 +417,8 @@ final class NotchContainerNSView: NSView {
             abs(curBotR - targetBotR) < 0.1 &&
             abs(curDipDepth - targetDipDepth) < 0.1 &&
             abs(curTopOffset - targetTopOffset) < 0.1 &&
-            abs(curExpandProgress - targetExpandProgress) < 0.01
+            abs(curExpandProgress - targetExpandProgress) < 0.01 &&
+            abs(curGlowAlpha - targetGlowAlpha) < 0.005
 
         if settled {
             curW = targetW; velW = 0
@@ -351,6 +429,7 @@ final class NotchContainerNSView: NSView {
             curTopOffset = targetTopOffset; velTopOffset = 0
             curShadow = targetShadow
             curExpandProgress = targetExpandProgress
+            curGlowAlpha = targetGlowAlpha
             link.isPaused = true
         }
 
@@ -394,20 +473,65 @@ final class NotchContainerNSView: NSView {
         // Collapsed (p=0): 100% pure pitch-black merging seamlessly with physical camera;
         // Expanded (p=1): Crystal-clear Liquid Glass (0.06 tint) with bright specular rim!
         let p = max(0, min(1, curExpandProgress))
-        let blackOverlayAlpha = 1.0 - p * 0.94 // 1.00 collapsed -> 0.06 crystal-clear expanded
+        let isBannerVisible = activeSizeProvider?().isBanner ?? false
+        let blackOverlayAlpha = 1.0 - p * 0.94 // 1.00 collapsed/banner -> 0.06 crystal-clear expanded
         shapeLayer.fillColor = NSColor(red: 0.0, green: 0.0, blue: 0.0, alpha: blackOverlayAlpha).cgColor
-        liquidGlassView?.alphaValue = p
+        if let glass = liquidGlassView {
+            let shouldHide = p < 0.004
+            if glass.isHidden != shouldHide {
+                glass.isHidden = shouldHide
+            }
+            glass.layer?.opacity = Float(p)
+        }
         ambientTintLayer.opacity = Float(p * 0.85)
-        borderGradientLayer.opacity = Float(p)
+        borderGradientLayer.opacity = Float(max(p, isBannerVisible ? 0.42 : 0.0))
 
         shapeLayer.path = path
-        shapeLayer.shadowPath = path
-        shapeLayer.shadowOpacity = Float(curShadow)
+        if curShadow > 0.01 {
+            shapeLayer.shadowPath = path
+            shapeLayer.shadowOpacity = Float(curShadow)
+        } else if shapeLayer.shadowOpacity > 0 {
+            shapeLayer.shadowOpacity = 0
+        }
         ambientMaskLayer.path = path
         borderMaskLayer.path = path
+        let rimPath = Self.makeClockwiseTopCenterRoundedRect(
+            in: rect.insetBy(dx: 0.8, dy: 0.8),
+            topCornerRadius: max(6, curTopR),
+            bottomCornerRadius: max(6, curBotR)
+        )
+        let effectiveGlow = Float(curGlowAlpha * (p > 0.04 ? p : 0))
+        progressBorderLayer.path = rimPath
+        progressBorderLayer.opacity = effectiveGlow * 0.90
+        progressOuterGlowLayer.path = rimPath
+        progressOuterGlowLayer.opacity = effectiveGlow * 0.85
         contentMaskLayer.path = path
         glassMaskLayer.path = path
         CATransaction.commit()
+    }
+
+    /// Clockwise rounded-rect path starting at 12 o'clock (top-center) so `strokeEnd` traces naturally
+    /// around the Dynamic Island rim from 0% to 100%!
+    private static func makeClockwiseTopCenterRoundedRect(
+        in rect: CGRect,
+        topCornerRadius: CGFloat,
+        bottomCornerRadius: CGFloat
+    ) -> CGPath {
+        let r = min(bottomCornerRadius, rect.height * 0.48, rect.width * 0.25)
+        let rt = min(topCornerRadius, rect.height * 0.48, rect.width * 0.25)
+        let path = CGMutablePath()
+        // Bottom-left AppKit coords: maxY is TOP, minY is BOTTOM
+        path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
+        // Top-right corner
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY), radius: rt)
+        // Bottom-right corner
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: r)
+        // Bottom-left corner
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: r)
+        // Top-left corner
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.midX, y: rect.maxY), radius: rt)
+        path.closeSubpath()
+        return path
     }
 
     /// 4-corner smooth convex rounded card with a sleek curved U-shaped cutout along the top center
@@ -567,6 +691,7 @@ final class NotchPanelController {
     private var panel: NonStealingNotchPanel?
     private var containerView: NotchContainerNSView?
     private var hoverPollTimer: Timer?
+    private var fullscreenPollTimer: Timer?
     private var enterHoverStart: CFAbsoluteTime?
     private var exitHoverStart: CFAbsoluteTime?
     private var observers: [NSObjectProtocol] = []
@@ -580,6 +705,8 @@ final class NotchPanelController {
         updateScreenMetricsAndFrame()
         setupHoverPoller()
         setupSystemObservers()
+        setupFullscreenPoller()
+        checkFullscreenStateAsync()
     }
 
     func showSettings() {
@@ -594,12 +721,35 @@ final class NotchPanelController {
         }
     }
 
+    var isSpringAnimating: Bool {
+        containerView?.isAnimating ?? false
+    }
+
     func refreshNotchShape(animated: Bool = true) {
+        if !vm.isExpanded {
+            // Allow clicking Clipboard Toast banner directly; keep Volume/Brightness HUD & collapsed pill click-through!
+            panel?.ignoresMouseEvents = (ClipboardStore.shared.activeToast == nil)
+        }
         containerView?.updateNotchLayer(animated: animated, dropHighlighted: vm.isDropTargeted)
+    }
+
+    func focusForTextInput() {
+        guard let panel, vm.isExpanded else { return }
+        panel.allowKeyForTextInput = true
+        NSApp.activate()
+        panel.makeKey()
+    }
+
+    func releaseTextInputFocus() {
+        panel?.allowKeyForTextInput = false
     }
 
     func refreshAmbientTint(_ color: Color) {
         containerView?.updateAmbientTint(color: NSColor(color))
+    }
+
+    func refreshMediaGlowRim(isPlaying: Bool, color: Color) {
+        containerView?.updateMediaGlowRim(isPlaying: isPlaying, color: NSColor(color))
     }
 
     private func setupMainPanel() {
@@ -624,11 +774,23 @@ final class NotchPanelController {
 
         let container = NotchContainerNSView(frame: rect)
         container.activeSizeProvider = { [weak self] in
-            guard let self else { return (.zero, 0, false, true) }
-            let w = self.vm.isExpanded ? self.vm.expandedWidth : self.vm.collapsedWidth
-            let h = self.vm.isExpanded ? self.vm.expandedHeight : self.vm.collapsedHeight
+            guard let self else { return (.zero, 0, false, false, true) }
+            let isExp = self.vm.isExpanded
+            let isBanner = self.vm.hasTransientBanner
+            let w: CGFloat
+            let h: CGFloat
+            if isExp {
+                w = self.vm.expandedWidth
+                h = self.vm.expandedHeight
+            } else if isBanner {
+                w = self.vm.bannerWidth
+                h = self.vm.bannerHeight
+            } else {
+                w = self.vm.collapsedWidth
+                h = self.vm.collapsedHeight
+            }
             let topOffset: CGFloat = self.vm.hasPhysicalNotch ? 0 : 6
-            return (CGSize(width: w, height: h), topOffset, self.vm.isExpanded, self.vm.hasPhysicalNotch)
+            return (CGSize(width: w, height: h), topOffset, isExp, isBanner, self.vm.hasPhysicalNotch)
         }
         container.onDropHoverChanged = { [weak self] targeted in
             MainActor.assumeIsolated {
@@ -669,9 +831,12 @@ final class NotchPanelController {
             exams: ExamStore.shared,
             battery: BatteryMonitor.shared,
             shelf: ShelfStore.shared,
+            hud: SystemHUDMonitor.shared,
+            clipboard: ClipboardStore.shared,
             settings: AppSettings.shared,
             onOpenSettings: { [weak self] in self?.showSettings() },
-            onShowDropBox: { DropBoxPanelController.shared.showNearTopRightOrLastPosition() }
+            onShowDropBox: { DropBoxPanelController.shared.showNearTopRightOrLastPosition() },
+            onOpenLockScreen: { LockScreenPanelController.shared.show() }
         )
 
         let hosting = FirstMouseHostingView(rootView: rootView)
@@ -746,7 +911,7 @@ final class NotchPanelController {
             let minY = topY - (vm.expandedHeight + 22)
             let inside = abs(mouse.x - centerX) <= halfW && mouse.y >= minY && mouse.y <= topY + 4
 
-            if inside || vm.isPinned || vm.isModalOpen || vm.isDropTargeted {
+            if inside || vm.isPinned || vm.isModalOpen || vm.isDropTargeted || CameraMirrorManager.shared.authState == .requesting || QuickLookPreviewController.shared.isPreviewVisible {
                 exitHoverStart = nil
             } else {
                 if exitHoverStart == nil {
@@ -787,24 +952,49 @@ final class NotchPanelController {
     func expand() {
         enterHoverStart = nil
         exitHoverStart = nil
+        guard !vm.isHiddenForFullscreen, !LockScreenPanelController.shared.isVisible else { return }
         guard !vm.isExpanded else { return }
 
-        BatteryMonitor.shared.refresh()
+        SystemHUDMonitor.shared.activeHUD = nil
+        ClipboardStore.shared.activeToast = nil
         vm.isExpanded = true
         panel?.ignoresMouseEvents = false
         containerView?.updateNotchLayer(animated: true, dropHighlighted: vm.isDropTargeted)
-        Task { await MediaMonitor.shared.refreshAll(force: false) }
+
+        // Defer non-urgent IOKit & AppleScript refreshes until AFTER the 60/120Hz expand spring lands
+        // so frame #1–#20 have zero main-thread contention!
+        Task {
+            try? await Task.sleep(for: .milliseconds(360))
+            guard self.vm.isExpanded else { return }
+            BatteryMonitor.shared.refresh()
+            await MediaMonitor.shared.refreshAll(force: false)
+        }
     }
 
     func collapse(force: Bool) {
         enterHoverStart = nil
         exitHoverStart = nil
-        if !force && (vm.isPinned || vm.isModalOpen || vm.isDropTargeted) { return }
+        if !force && (vm.isPinned || vm.isModalOpen || vm.isDropTargeted || CameraMirrorManager.shared.authState == .requesting || QuickLookPreviewController.shared.isPreviewVisible) { return }
+        if vm.isCameraMirrorOpen {
+            vm.isCameraMirrorOpen = false
+            CameraMirrorManager.shared.stop()
+        }
+        panel?.allowKeyForTextInput = false
         guard vm.isExpanded else { return }
 
         vm.isExpanded = false
-        panel?.ignoresMouseEvents = true
+        panel?.ignoresMouseEvents = (ClipboardStore.shared.activeToast == nil)
         containerView?.updateNotchLayer(animated: true, dropHighlighted: false)
+    }
+
+    private func setupFullscreenPoller() {
+        let timer = Timer(timeInterval: 0.85, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.checkFullscreenStateAsync()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fullscreenPollTimer = timer
     }
 
     private func setupSystemObservers() {
@@ -815,6 +1005,7 @@ final class NotchPanelController {
             nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.updateScreenMetricsAndFrame()
+                    self?.checkFullscreenStateAsync()
                 }
             }
         )
@@ -824,6 +1015,7 @@ final class NotchPanelController {
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(300))
                     self?.updateScreenMetricsAndFrame()
+                    self?.checkFullscreenStateAsync()
                 }
             }
         )
@@ -831,6 +1023,18 @@ final class NotchPanelController {
         observers.append(
             wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.checkFullscreenStateAsync()
+                    try? await Task.sleep(for: .milliseconds(450))
+                    self?.checkFullscreenStateAsync()
+                }
+            }
+        )
+
+        observers.append(
+            wnc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.checkFullscreenStateAsync()
+                    try? await Task.sleep(for: .milliseconds(350))
                     self?.checkFullscreenStateAsync()
                 }
             }
@@ -842,36 +1046,35 @@ final class NotchPanelController {
             if vm.isHiddenForFullscreen {
                 vm.isHiddenForFullscreen = false
                 panel?.alphaValue = 1
+                panel?.orderFrontRegardless()
             }
             return
         }
         guard let screen = preferredNotchScreen() else { return }
         let screenSize = screen.frame.size
+        let safeTop = screen.safeAreaInsets.top
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let screenOriginX = screen.frame.origin.x
+        let screenOriginYFromTop = primaryHeight - screen.frame.maxY
+        let finderRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.apple.finder" }
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
 
         Task.detached(priority: .utility) {
-            var isFull = false
-            if let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-                for info in infoList {
-                    let layer = info[kCGWindowLayer as String] as? Int ?? 0
-                    guard layer == 0 else { continue }
-                    let owner = info[kCGWindowOwnerName as String] as? String ?? ""
-                    if owner == "Window Server" || owner == "Dock" || owner == "Finder" || owner == "Luma" || owner == "NotchIsland" { continue }
-                    if let boundsDict = info[kCGWindowBounds as String] as? [String: CGFloat] {
-                        let w = boundsDict["Width"] ?? 0
-                        let h = boundsDict["Height"] ?? 0
-                        if abs(w - screenSize.width) < 4 && abs(h - screenSize.height) < 4 {
-                            isFull = true
-                            break
-                        }
-                    }
-                }
-            }
+            let isFull = Self.detectFullscreenOnScreen(
+                screenOriginX: screenOriginX,
+                screenOriginYFromTop: screenOriginYFromTop,
+                screenSize: screenSize,
+                safeTop: safeTop,
+                finderRunning: finderRunning,
+                frontmostPID: frontmostPID
+            )
             await MainActor.run {
                 let ctrl = NotchPanelController.shared
                 if isFull != ctrl.vm.isHiddenForFullscreen {
                     ctrl.vm.isHiddenForFullscreen = isFull
                     if isFull {
                         ctrl.collapse(force: true)
+                        ctrl.panel?.ignoresMouseEvents = true
                         ctrl.panel?.alphaValue = 0
                     } else {
                         ctrl.panel?.alphaValue = 1
@@ -880,5 +1083,102 @@ final class NotchPanelController {
                 }
             }
         }
+    }
+
+    private nonisolated static func detectFullscreenOnScreen(
+        screenOriginX: CGFloat,
+        screenOriginYFromTop: CGFloat,
+        screenSize: CGSize,
+        safeTop: CGFloat,
+        finderRunning: Bool,
+        frontmostPID: pid_t
+    ) -> Bool {
+        // Signal 1: Direct Accessibility AXFullScreen check on frontmost app's focused window
+        if AXIsProcessTrusted() && frontmostPID > 0 {
+            let appEl = AXUIElementCreateApplication(frontmostPID)
+            var focusedWin: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
+               let winRef = focusedWin {
+                var fsValue: CFTypeRef?
+                if AXUIElementCopyAttributeValue(winRef as! AXUIElement, "AXFullScreen" as CFString, &fsValue) == .success,
+                   let isAXFull = fsValue as? Bool, isAXFull {
+                    return true
+                }
+            }
+        }
+
+        // Signals 2, 3, 4: Inspect live WindowServer window list on this display
+        guard let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+
+        var hasMenubarOnScreen = false
+        var hasFinderDesktopOnScreen = false
+        var hasFullPanelAppWindow = false
+        var hasNotchSafeFullAppWindow = false
+
+        let screenRect = CGRect(x: screenOriginX, y: screenOriginYFromTop, width: screenSize.width, height: screenSize.height)
+        let excludedOwners: Set<String> = [
+            "Window Server", "Dock", "Finder", "Luma", "NotchIsland",
+            "ControlCenter", "Trung tâm điều khiển", "NotificationCenter", "Trung tâm thông báo",
+            "Wallpaper", "Spotlight"
+        ]
+
+        for info in infoList {
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
+            let name = info[kCGWindowName as String] as? String ?? ""
+            let alpha = info[kCGWindowAlpha as String] as? Double ?? 1.0
+            guard alpha > 0.01,
+                  let b = info[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+
+            let rx = b["X"] ?? 0
+            let ry = b["Y"] ?? 0
+            let rw = b["Width"] ?? 0
+            let rh = b["Height"] ?? 0
+            let winRect = CGRect(x: rx, y: ry, width: rw, height: rh)
+
+            guard winRect.intersects(screenRect) else { continue }
+
+            // Desktop Menubar window (layer 24)
+            if owner == "Window Server" && layer == 24 && name == "Menubar" && rw >= screenSize.width - 10 && rh >= 18 && abs(ry - screenOriginYFromTop) <= 4 {
+                hasMenubarOnScreen = true
+                continue
+            }
+
+            // Finder Desktop canvas window (only exists on Desktop Spaces, never on dedicated macOS Fullscreen Spaces)
+            if owner == "Finder" && layer < -1000 && rw >= screenSize.width - 10 && rh >= screenSize.height - 10 {
+                hasFinderDesktopOnScreen = true
+                continue
+            }
+
+            guard !excludedOwners.contains(owner) else { continue }
+            guard layer >= 0 && layer < 24 else { continue }
+
+            // Signal 2: Window covers full panel from top edge y==0 (Chrome/Safari video fullscreen, fullscreen games)
+            if rw >= screenSize.width - 6 && rh >= screenSize.height - 6 && abs(ry - screenOriginYFromTop) <= 4 {
+                hasFullPanelAppWindow = true
+                break
+            }
+
+            // Notch-safe fullscreen candidate (fills full width & full height below notch/safeTop)
+            let notchSafeMinH = screenSize.height - max(safeTop, 24) - 8
+            if rw >= screenSize.width - 6 && rh >= notchSafeMinH {
+                hasNotchSafeFullAppWindow = true
+            }
+        }
+
+        if hasFullPanelAppWindow {
+            return true
+        }
+        // Signal 3: Menu bar hidden while a full-size app covers the screen -> fullscreen!
+        if !hasMenubarOnScreen && hasNotchSafeFullAppWindow {
+            return true
+        }
+        // Signal 4: Dedicated macOS Fullscreen Space (no Finder desktop) + full-size app window -> fullscreen even if user pushes cursor up to reveal menu bar!
+        if finderRunning && !hasFinderDesktopOnScreen && hasNotchSafeFullAppWindow {
+            return true
+        }
+        return false
     }
 }

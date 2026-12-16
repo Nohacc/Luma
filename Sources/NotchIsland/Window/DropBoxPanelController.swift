@@ -1,11 +1,44 @@
 import AppKit
 import Observation
 import QuartzCore
+@preconcurrency import QuickLookUI
 import SwiftUI
 
 final class DraggableDropBoxPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    // Allow becoming key ONLY when explicitly requested (e.g. clicking a file card so Space triggers Quick Look);
+    // `.nonactivatingPanel` + `becomesKeyOnlyIfNeeded = true` ensures hovering/dropping never steals focus!
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 { // Spacebar -> Quick Look
+            QuickLookPreviewController.shared.togglePreview()
+            return
+        }
+        if event.keyCode == 53 && QuickLookPreviewController.shared.isPreviewVisible { // Esc
+            QuickLookPreviewController.shared.closePreview()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        true
+    }
+
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            QLPreviewPanel.shared().dataSource = QuickLookPreviewController.shared
+            QLPreviewPanel.shared().delegate = QuickLookPreviewController.shared
+        }
+    }
+
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            QLPreviewPanel.shared().dataSource = nil
+            QLPreviewPanel.shared().delegate = nil
+        }
+    }
 }
 
 /// Pure AppKit click target that uses `window.trackEvents` inside `mouseDown` so clicks
@@ -128,7 +161,7 @@ final class DropBoxContainerNSView: NSView {
         airDropHit.onClick = { [weak self] in self?.onAirDropClicked?() }
         addSubview(airDropHit)
 
-        clearHit.frame = NSRect(x: w - 62, y: 9, width: 52, height: 26)
+        clearHit.frame = NSRect(x: w - 70, y: 9, width: 60, height: 26)
         clearHit.hoverCornerRadius = 6
         clearHit.onClick = { [weak self] in self?.onClearClicked?() }
         addSubview(clearHit)
@@ -194,15 +227,21 @@ final class DropBoxPanelController {
 
     private var panel: DraggableDropBoxPanel?
     private var containerView: DropBoxContainerNSView?
+    private var globalDownMonitor: Any?
     private var globalDragMonitor: Any?
     private var globalUpMonitor: Any?
-    private var lastObservedDragChangeCount: Int = NSPasteboard(name: .drag).changeCount
+    private var dragChangeCountAtMouseDown: Int = NSPasteboard(name: .drag).changeCount
+    private var lastHandledDragChangeCount: Int = NSPasteboard(name: .drag).changeCount
     private var isTrackingCurrentDrag: Bool = false
     private var holdTimer: Timer?
     private var hideDelayTimer: Timer?
+    private var savedOriginBeforeQuickLook: NSPoint?
+    private var isDodgingQuickLook: Bool = false
 
     let state = DropBoxState()
-    private let boxSize = NSSize(width: 256, height: 184)
+    private let boxSize = NSSize(width: 266, height: 192)
+    private let normalLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 5)
+    var dropBoxWindow: NSWindow? { panel }
 
     private init() {}
 
@@ -326,6 +365,16 @@ final class DropBoxPanelController {
     }
 
     private func setupGlobalDragMonitors() {
+        let initialCount = NSPasteboard(name: .drag).changeCount
+        dragChangeCountAtMouseDown = initialCount
+        lastHandledDragChangeCount = initialCount
+
+        globalDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleGlobalMouseDown()
+            }
+        }
+
         globalDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleGlobalMouseDragged()
@@ -339,23 +388,36 @@ final class DropBoxPanelController {
         }
     }
 
+    private func handleGlobalMouseDown() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+        isTrackingCurrentDrag = false
+        // Snapshot the drag pasteboard changeCount BEFORE any drag begins.
+        // Because macOS keeps the previous dragged file in NSPasteboard(.drag) forever,
+        // a genuine NEW file drag will ALWAYS increment changeCount above this baseline!
+        dragChangeCountAtMouseDown = NSPasteboard(name: .drag).changeCount
+    }
+
     private func handleGlobalMouseDragged() {
         guard AppSettings.shared.enableFloatingDropBox else { return }
         if NSApp.isActive { return }
+        if NotchPanelController.shared.vm.isHiddenForFullscreen { return }
 
         let dragPB = NSPasteboard(name: .drag)
         let currentCount = dragPB.changeCount
 
-        if currentCount != lastObservedDragChangeCount {
-            lastObservedDragChangeCount = currentCount
-            isTrackingCurrentDrag = false
-            holdTimer?.invalidate()
-            holdTimer = nil
+        // CRITICAL: Ignore normal mouse-hold/drag in games, text highlighting, scrollbars, or window drags!
+        // Only a real macOS drag session initiated during THIS mouse press increments .drag changeCount.
+        guard currentCount != dragChangeCountAtMouseDown else { return }
+        guard currentCount != lastHandledDragChangeCount else { return }
+        guard !isTrackingCurrentDrag else { return }
+        guard pasteboardContainsFiles(dragPB) else {
+            // Non-file drag (e.g. dragged highlighted text or browser link) -> mark handled & ignore
+            lastHandledDragChangeCount = currentCount
+            return
         }
 
-        guard !isTrackingCurrentDrag else { return }
-        guard pasteboardContainsFiles(dragPB) else { return }
-
+        lastHandledDragChangeCount = currentCount
         isTrackingCurrentDrag = true
         state.isDraggingFileGlobally = true
         hideDelayTimer?.invalidate()
@@ -367,6 +429,7 @@ final class DropBoxPanelController {
         holdTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isTrackingCurrentDrag, !self.state.isVisible else { return }
+                guard !NotchPanelController.shared.vm.isHiddenForFullscreen else { return }
                 if NSEvent.pressedMouseButtons & 1 != 0 {
                     self.showNearCursor(NSEvent.mouseLocation)
                 }
@@ -377,6 +440,7 @@ final class DropBoxPanelController {
     private func handleGlobalMouseUp() {
         holdTimer?.invalidate()
         holdTimer = nil
+        dragChangeCountAtMouseDown = NSPasteboard(name: .drag).changeCount
 
         guard isTrackingCurrentDrag || state.isDraggingFileGlobally else { return }
         isTrackingCurrentDrag = false
@@ -396,13 +460,12 @@ final class DropBoxPanelController {
     }
 
     private func pasteboardContainsFiles(_ pb: NSPasteboard) -> Bool {
-        if let types = pb.types {
-            if types.contains(.fileURL) { return true }
-            if types.contains(NSPasteboard.PasteboardType("public.file-url")) { return true }
-            if types.contains(NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url")) { return true }
-            if types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType")) { return true }
-        }
-        return pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        guard let types = pb.types, !types.isEmpty else { return false }
+        if types.contains(.fileURL) { return true }
+        if types.contains(NSPasteboard.PasteboardType("public.file-url")) { return true }
+        if types.contains(NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url")) { return true }
+        if types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType")) { return true }
+        return false
     }
 
     func showNearCursor(_ cursor: NSPoint) {
@@ -451,8 +514,102 @@ final class DropBoxPanelController {
         }
     }
 
+    /// Smoothly moves Hộp tệp completely out of the way of Quick Look so it NEVER covers the preview!
+    /// - If there is clear space beside Quick Look, slides smoothly there AND stays strictly below Quick Look.
+    /// - If Quick Look is wide/tall and overlaps every corner, slides smoothly toward bottom-right and hides until Quick Look closes.
+    func dodgeForQuickLook(previewFrame: NSRect, quickLookWindowNumber: Int) {
+        guard let panel, state.isVisible else { return }
+        if !isDodgingQuickLook {
+            savedOriginBeforeQuickLook = panel.frame.origin
+            isDodgingQuickLook = true
+        }
+
+        // Disable floatingPanel + drop level below Quick Look so macOS NEVER draws Drop Box on top of Quick Look
+        panel.isFloatingPanel = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+        if quickLookWindowNumber > 0 {
+            panel.order(.below, relativeTo: quickLookWindowNumber)
+        }
+
+        let screen = NSScreen.screens.first(where: { $0.frame.intersects(previewFrame) }) ?? NSScreen.main ?? NSScreen.screens.first
+        let bounds = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let pad: CGFloat = 18
+
+        // Check if Quick Look actually has valid non-tiny dimensions yet
+        let effectivePreview = (previewFrame.width > 120 && previewFrame.height > 120)
+            ? previewFrame
+            : NSRect(x: bounds.midX - 360, y: bounds.midY - 260, width: 720, height: 520)
+
+        let candidates: [NSPoint] = [
+            NSPoint(x: effectivePreview.maxX + pad, y: min(bounds.maxY - boxSize.height - pad, effectivePreview.maxY - boxSize.height)),
+            NSPoint(x: effectivePreview.minX - boxSize.width - pad, y: min(bounds.maxY - boxSize.height - pad, effectivePreview.maxY - boxSize.height)),
+            NSPoint(x: bounds.maxX - boxSize.width - pad, y: bounds.minY + pad),
+            NSPoint(x: bounds.minX + pad, y: bounds.minY + pad)
+        ]
+
+        var chosenOrigin: NSPoint? = nil
+        for pt in candidates {
+            let rect = NSRect(origin: pt, size: boxSize)
+            if bounds.contains(rect) && !rect.intersects(effectivePreview) {
+                chosenOrigin = pt
+                break
+            }
+        }
+
+        if let clearOrigin = chosenOrigin {
+            let targetFrame = NSRect(origin: NSPoint(x: round(clearOrigin.x), y: round(clearOrigin.y)), size: boxSize)
+            panel.alphaValue = 0.94
+            panel.setFrame(targetFrame, display: true, animate: true)
+            if quickLookWindowNumber > 0 {
+                panel.order(.below, relativeTo: quickLookWindowNumber)
+            }
+        } else {
+            // Quick Look is huge (covers almost the entire screen): slide to bottom-right and hide completely!
+            let parkOrigin = NSPoint(x: round(bounds.maxX - boxSize.width - pad), y: round(bounds.minY + pad))
+            let parkFrame = NSRect(origin: parkOrigin, size: boxSize)
+            panel.setFrame(parkFrame, display: true, animate: true)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                panel.animator().alphaValue = 0.0
+            }, completionHandler: {
+                Task { @MainActor in
+                    let ctrl = DropBoxPanelController.shared
+                    if ctrl.isDodgingQuickLook {
+                        ctrl.panel?.orderOut(nil)
+                    }
+                }
+            })
+        }
+    }
+
+    func restoreAfterQuickLook() {
+        guard isDodgingQuickLook else { return }
+        isDodgingQuickLook = false
+        let saved = savedOriginBeforeQuickLook
+        savedOriginBeforeQuickLook = nil
+
+        guard let panel, state.isVisible else { return }
+        panel.isFloatingPanel = true
+        panel.level = normalLevel
+        panel.alphaValue = 0.0
+        panel.orderFrontRegardless()
+
+        let targetFrame = NSRect(origin: saved ?? panel.frame.origin, size: boxSize)
+        panel.setFrame(targetFrame, display: true, animate: true)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+            panel.animator().alphaValue = 1.0
+        }
+    }
+
     func hide(keepFiles: Bool) {
         guard let panel else { return }
+        isDodgingQuickLook = false
+        savedOriginBeforeQuickLook = nil
+        panel.isFloatingPanel = true
+        panel.level = normalLevel
+        QuickLookPreviewController.shared.closePreview()
         hideDelayTimer?.invalidate()
         hideDelayTimer = nil
         state.isVisible = false

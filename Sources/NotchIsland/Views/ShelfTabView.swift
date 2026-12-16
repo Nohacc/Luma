@@ -14,7 +14,7 @@ struct ShelfTabView: View {
                     Image(systemName: "tray.and.arrow.down")
                         .font(.system(size: 22))
                         .foregroundStyle(.white.opacity(0.45))
-                    Text("Kéo file bất kỳ để hiện Drop Box gần chuột")
+                    Text("Kéo giữ tệp bất kỳ để hiện Hộp tệp gần chuột")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.86))
                     Text("Hoặc thả trực tiếp vào tai thỏ để giữ tạm & gửi AirDrop.")
@@ -55,7 +55,7 @@ struct ShelfTabView: View {
                     Button {
                         shelf.copyPathsToClipboard()
                     } label: {
-                        Label("Copy Path", systemImage: "doc.on.doc")
+                        Label("Chép đường dẫn", systemImage: "doc.on.doc")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.white.opacity(0.8))
                             .padding(.horizontal, 9)
@@ -69,7 +69,7 @@ struct ShelfTabView: View {
                     Button {
                         DropBoxPanelController.shared.hide(keepFiles: false)
                     } label: {
-                        Text("Clear")
+                        Text("Xóa hết")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.white.opacity(0.65))
                             .padding(.horizontal, 10)
@@ -95,43 +95,52 @@ struct ShelfFileCard: View {
     var body: some View {
         let style = shelf.symbolStyle(for: item)
         let isLoading = shelf.isLoading(item)
+        let isSelected = (shelf.selectedItemID == item.id)
+        let metaText = shelf.metaSubtitle(for: item)
 
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .top) {
             ZStack {
-                VStack(spacing: 6) {
+                VStack(spacing: 4) {
                     ZStack {
                         if let thumb = shelf.thumbnail(for: item) {
                             Image(nsImage: thumb)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: 44, height: 36)
+                                .frame(width: 44, height: 34)
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
                         } else {
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 .fill(style.color.opacity(0.16))
-                                .frame(width: 40, height: 36)
+                                .frame(width: 40, height: 34)
                                 .overlay(
                                     Image(systemName: style.symbol)
-                                        .font(.system(size: 18, weight: .semibold))
+                                        .font(.system(size: 17, weight: .semibold))
                                         .foregroundStyle(style.color)
                                 )
                         }
                     }
-                    .frame(height: 36)
+                    .frame(height: 34)
 
                     Text(item.name)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.88))
+                        .foregroundStyle(.white.opacity(0.90))
                         .lineLimit(1)
                         .truncationMode(.middle)
+
+                    Text(metaText ?? " ")
+                        .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.54))
+                        .lineLimit(1)
+                        .opacity(metaText == nil ? 0 : 1)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
-                .frame(width: 96, height: 78)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 7)
+                .frame(width: 104, height: 86)
                 .background(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color.white.opacity(isHovering ? 0.12 : 0.06))
+                        .fill(Color.white.opacity(isSelected ? 0.16 : (isHovering ? 0.12 : 0.06)))
                 )
                 .overlay {
                     // Subtle silky shimmer sweep while file is settling/loading preview
@@ -155,16 +164,25 @@ struct ShelfFileCard: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .stroke(
-                            isLoading ? style.color.opacity(0.45) : Color.white.opacity(isHovering ? 0.26 : 0.10),
-                            lineWidth: isLoading ? 1.0 : 0.7
+                            isSelected
+                                ? Color.cyan.opacity(0.75)
+                                : (isLoading ? style.color.opacity(0.45) : Color.white.opacity(isHovering ? 0.28 : 0.10)),
+                            lineWidth: isSelected ? 1.2 : (isLoading ? 1.0 : 0.7)
                         )
                 )
 
-                // Native AppKit NSDraggingSource overlay so dragging the card drags the actual file out
-                // and removes it automatically once dropped into another app!
+                // Native AppKit NSDraggingSource overlay: drag >= 3.5px drags file out;
+                // single-click selects for Spacebar Quick Look; double-click opens Quick Look directly!
                 NativeFileDragView(
                     url: item.url,
                     previewImage: shelf.dragPreviewImage(for: item),
+                    onSingleClick: {
+                        shelf.selectedItemID = item.id
+                    },
+                    onDoubleClick: {
+                        shelf.selectedItemID = item.id
+                        QuickLookPreviewController.shared.togglePreview(for: item)
+                    },
                     onDragSucceeded: {
                         Task { @MainActor in
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
@@ -176,28 +194,48 @@ struct ShelfFileCard: View {
                         }
                     }
                 )
-                .frame(width: 96, height: 78)
+                .frame(width: 104, height: 86)
             }
             .scaleEffect(didAppear ? 1.0 : 0.78)
             .opacity(didAppear ? 1.0 : 0.0)
 
             if isHovering {
-                Button {
-                    withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
-                        shelf.remove(id: item.id)
+                HStack {
+                    Button {
+                        shelf.selectedItemID = item.id
+                        QuickLookPreviewController.shared.togglePreview(for: item)
+                    } label: {
+                        Image(systemName: "eye.circle.fill")
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .background(Circle().fill(Color.black.opacity(0.82)))
+                            .contentShape(Circle())
                     }
-                    if shelf.items.isEmpty {
-                        DropBoxPanelController.shared.hide(keepFiles: false)
+                    .buttonStyle(.plain)
+                    .help("Xem nhanh (Space)")
+                    .offset(x: -4, y: -4)
+
+                    Spacer()
+
+                    Button {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                            shelf.remove(id: item.id)
+                        }
+                        if shelf.items.isEmpty {
+                            DropBoxPanelController.shared.hide(keepFiles: false)
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .background(Circle().fill(Color.black.opacity(0.82)))
+                            .contentShape(Circle())
                     }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.white.opacity(0.86))
-                        .background(Circle().fill(Color.black.opacity(0.8)))
-                        .contentShape(Circle())
+                    .buttonStyle(.plain)
+                    .help("Xóa khỏi khay")
+                    .offset(x: 4, y: -4)
                 }
-                .buttonStyle(.plain)
-                .offset(x: 4, y: -4)
+                .frame(width: 104)
             }
         }
         .onAppear {
@@ -208,10 +246,21 @@ struct ShelfFileCard: View {
                 shimmerPhase = 1.4
             }
         }
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering {
+                shelf.hoveredItemID = item.id
+            } else if shelf.hoveredItemID == item.id {
+                shelf.hoveredItemID = nil
+            }
+        }
         .contextMenu {
+            Button("Xem nhanh (Space)") {
+                shelf.selectedItemID = item.id
+                QuickLookPreviewController.shared.togglePreview(for: item)
+            }
             if item.isICS {
-                Button("Nhập vào Lịch Thi") {
+                Button("Nhập vào TKB / Lịch thi") {
                     _ = exams.importICS(from: item.url)
                 }
             }
