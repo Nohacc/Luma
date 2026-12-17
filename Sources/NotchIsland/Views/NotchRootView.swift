@@ -16,6 +16,8 @@ struct NotchRootView: View {
     var onOpenLockScreen: () -> Void
 
     @Namespace private var tabNamespace
+    @State private var confirmQuit = false
+    @State private var confirmQuitWorkItem: DispatchWorkItem?
 
     var body: some View {
         // Synchronized with the GPU CAShapeLayer mask in NotchContainerNSView!
@@ -486,16 +488,36 @@ struct NotchRootView: View {
                     .help(vm.isPinned ? "Bỏ ghim Luma" : "Ghim mở Luma")
 
                     Button {
-                        NSApp.terminate(nil)
+                        if confirmQuit {
+                            confirmQuitWorkItem?.cancel()
+                            NSApp.terminate(nil)
+                        } else {
+                            confirmQuit = true
+                            confirmQuitWorkItem?.cancel()
+                            let item = DispatchWorkItem {
+                                confirmQuit = false
+                            }
+                            confirmQuitWorkItem = item
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: item)
+                        }
                     } label: {
-                        Image(systemName: "power")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Color(red: 1.0, green: 0.44, blue: 0.44).opacity(0.88))
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
+                        if confirmQuit {
+                            Text("Thoát?")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color(red: 0.92, green: 0.28, blue: 0.28), in: Capsule())
+                        } else {
+                            Image(systemName: "power")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(red: 1.0, green: 0.44, blue: 0.44).opacity(0.88))
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
                     }
                     .buttonStyle(.plain)
-                    .help("Thoát Luma")
+                    .help(confirmQuit ? "Bấm lần nữa để thoát Luma" : "Thoát Luma (bấm 2 lần)")
                 }
             }
             .padding(.horizontal, 26)
