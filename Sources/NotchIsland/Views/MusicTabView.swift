@@ -53,7 +53,7 @@ struct MusicTabView: View {
             .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showLyricsCard)
         }
         .frame(maxHeight: .infinity)
-        .onChange(of: media.state.title) { _, _ in
+        .onChange(of: "\(media.state.title)|\(media.state.subtitle)|\(Int(media.state.duration / 5))") { _, _ in
             if showLyricsCard && media.state.hasActiveTrack {
                 lyrics.ensureLyrics(title: media.state.title, artist: media.state.subtitle, duration: media.state.duration)
             }

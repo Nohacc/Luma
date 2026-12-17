@@ -128,7 +128,7 @@ struct LockScreenView: View {
             .clipped()
         }
         .ignoresSafeArea()
-        .onChange(of: media.state.title) { _, _ in
+        .onChange(of: "\(media.state.title)|\(media.state.subtitle)|\(Int(media.state.duration / 5))") { _, _ in
             if media.state.hasActiveTrack {
                 lyrics.ensureLyrics(title: media.state.title, artist: media.state.subtitle, duration: media.state.duration)
             }
