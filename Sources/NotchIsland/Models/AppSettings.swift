@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -89,6 +90,12 @@ final class AppSettings {
     var enableClipboardMonitor: Bool {
         didSet { defaults.set(enableClipboardMonitor, forKey: "enableClipboardMonitor") }
     }
+    var showInDock: Bool {
+        didSet {
+            defaults.set(showInDock, forKey: "showInDock")
+            NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
+        }
+    }
     var lockScreenStyleRaw: String {
         didSet { defaults.set(lockScreenStyleRaw, forKey: "lockScreenStyleRaw") }
     }
@@ -112,6 +119,7 @@ final class AppSettings {
         self.enableNotchHUD = defaults.object(forKey: "enableNotchHUD") as? Bool ?? true
         self.replaceSystemHUD = defaults.object(forKey: "replaceSystemHUD") as? Bool ?? true
         self.enableClipboardMonitor = defaults.object(forKey: "enableClipboardMonitor") as? Bool ?? true
+        self.showInDock = defaults.object(forKey: "showInDock") as? Bool ?? false
         self.lockScreenStyleRaw = defaults.string(forKey: "lockScreenStyleRaw") ?? LockScreenStyle.widget.rawValue
     }
 }

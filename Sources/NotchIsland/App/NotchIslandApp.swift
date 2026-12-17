@@ -9,7 +9,8 @@ struct NotchIslandMain {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
+        let showInDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? false
+        app.setActivationPolicy(showInDock ? .regular : .accessory)
         app.run()
     }
 }

@@ -79,6 +79,7 @@ struct SettingsView: View {
                     }
 
                     Toggle("Tự ẩn khi xem video / ứng dụng toàn màn hình", isOn: $settings.hideInFullscreen)
+                    Toggle("Hiện icon trên thanh Dock & ⌘⌥⎋", isOn: $settings.showInDock)
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {

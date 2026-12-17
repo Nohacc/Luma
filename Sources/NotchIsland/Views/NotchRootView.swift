@@ -432,12 +432,12 @@ struct NotchRootView: View {
 
                 Spacer()
 
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     Button(action: onOpenLockScreen) {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.75))
-                            .frame(width: 26, height: 24)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -457,7 +457,7 @@ struct NotchRootView: View {
                         Image(systemName: vm.isCameraMirrorOpen ? "camera.fill" : "camera")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(vm.isCameraMirrorOpen ? Color.green : .white.opacity(0.75))
-                            .frame(width: 26, height: 24)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -467,7 +467,7 @@ struct NotchRootView: View {
                         Image(systemName: "gearshape")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.75))
-                            .frame(width: 26, height: 24)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -479,11 +479,23 @@ struct NotchRootView: View {
                         Image(systemName: vm.isPinned ? "pin.fill" : "pin")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(vm.isPinned ? Color.orange : .white.opacity(0.75))
-                            .frame(width: 26, height: 24)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(vm.isPinned ? "Bỏ ghim Luma" : "Ghim mở Luma")
+
+                    Button {
+                        NSApp.terminate(nil)
+                    } label: {
+                        Image(systemName: "power")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.44, blue: 0.44).opacity(0.88))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Thoát Luma")
                 }
             }
             .padding(.horizontal, 26)
