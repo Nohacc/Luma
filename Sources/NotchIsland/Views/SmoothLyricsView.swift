@@ -274,16 +274,15 @@ private final class LyricRowLayer: CALayer {
             }
 
             // Compute smooth horizontal wavefront `litX` across the words on this visual line
-            var litX: CGFloat = spans.first!.x0 - feather * 0.45
-            for (spanIdx, span) in spans.enumerated() {
+            var litX: CGFloat = spans.first!.x0
+            for span in spans {
                 if songTime >= span.endTime {
                     litX = max(litX, span.x1)
                 } else if songTime >= span.startTime {
                     let rawU = max(0.0, min(1.0, (songTime - span.startTime) / max(0.04, span.endTime - span.startTime)))
                     // Organic Apple Music Sing pacing curve (linear + gentle smoothstep)
-                    let smoothU = rawU * 0.72 + (rawU * rawU * (3.0 - 2.0 * rawU)) * 0.28
-                    let startX = (spanIdx == 0) ? (span.x0 - feather * 0.45) : span.x0
-                    let wordX = startX + (span.x1 - startX) * CGFloat(smoothU)
+                    let smoothU = rawU * 0.78 + (rawU * rawU * (3.0 - 2.0 * rawU)) * 0.22
+                    let wordX = span.x0 + (span.x1 - span.x0) * CGFloat(smoothU)
                     litX = max(litX, wordX)
                     break
                 } else {
@@ -291,10 +290,9 @@ private final class LyricRowLayer: CALayer {
                 }
             }
 
-            // Place solid-white boundary right at `litX` so every character reaches 100% crisp white
-            // smoothly by `span.endTime` with zero snap, while leading edge feathers softly over `feather` px!
-            let p0 = max(0.0, min(1.0, Double(litX / w)))
-            let p1 = max(p0, min(1.0, Double((litX + feather) / w)))
+            // Center soft feather slightly ahead of `litX` so the current syllable lights up right on the beat!
+            let p0 = max(0.0, min(1.0, Double((litX - feather * 0.30) / w)))
+            let p1 = max(p0, min(1.0, Double((litX + feather * 0.70) / w)))
             strip.opacity = 1.0
             strip.locations = [NSNumber(value: p0), NSNumber(value: p1)]
         }
@@ -774,8 +772,8 @@ final class NativeLyricsNSView: NSView {
         userScrollOffset += (targetUserScrollOffset - userScrollOffset) * (1.0 - exp(-dt * 18.0))
         let desiredY = targetScrollY + userScrollOffset
 
-        let stiffness: CGFloat = 155.0
-        let damping: CGFloat = 24.5
+        let stiffness: CGFloat = 200.0
+        let damping: CGFloat = 28.0
         let subDt = dt * 0.5
         for _ in 0..<2 {
             let accel = -stiffness * (curScrollY - desiredY) - damping * velScrollY

@@ -51,7 +51,8 @@ final class LyricsService {
             return
         }
 
-        let key = "\(cleanTitle.lowercased())|\(cleanArtist.lowercased())"
+        let durBucket = duration > 10 ? Int(round(duration / 5.0) * 5.0) : 0
+        let key = "\(cleanTitle.lowercased())|\(cleanArtist.lowercased())|\(durBucket)"
         if key == currentTrackKey && (!lines.isEmpty || isLoading || notFound) {
             return
         }
@@ -84,16 +85,26 @@ final class LyricsService {
 
             guard !Task.isCancelled, self.currentTrackKey == key else { return }
 
+            // Validate LyricsPlus against LRCLIB line completeness so a truncated/alternate edit
+            // (e.g. 16-line solo version vs 65-line remix) NEVER beats full synced lyrics!
+            let lpIsComplete: Bool = {
+                guard let lp, !lp.lines.isEmpty else { return false }
+                if lrc.synced && lrc.lines.count >= 12 && lp.lines.count * 100 < lrc.lines.count * 60 {
+                    return false
+                }
+                return true
+            }()
+
             let chosen: CachedLyrics
-            if let lp, lp.wordSynced && !lp.lines.isEmpty {
+            if let lp, lpIsComplete && lp.wordSynced {
                 chosen = CachedLyrics(lines: lp.lines, synced: true, wordSynced: true)
             } else if lrc.wordSynced && !lrc.lines.isEmpty {
                 chosen = CachedLyrics(lines: lrc.lines, synced: true, wordSynced: true)
-            } else if let lp, lp.synced && !lp.lines.isEmpty {
-                // Apple Music "Line" has exact per-line durations -> super accurate word estimation!
-                chosen = CachedLyrics(lines: lp.lines, synced: true, wordSynced: false)
             } else if lrc.synced && !lrc.lines.isEmpty {
+                // Prefer LRCLIB's Spotify-matched timestamps when neither source has true word TTML!
                 chosen = CachedLyrics(lines: lrc.lines, synced: true, wordSynced: false)
+            } else if let lp, lpIsComplete && lp.synced {
+                chosen = CachedLyrics(lines: lp.lines, synced: true, wordSynced: false)
             } else if !lrc.lines.isEmpty {
                 chosen = CachedLyrics(lines: lrc.lines, synced: false, wordSynced: false)
             } else if let lp, !lp.lines.isEmpty {
@@ -111,8 +122,8 @@ final class LyricsService {
         }
     }
 
-    /// Vocal-onset lead compensating for Spotify / Apple Music AppleScript & audio pipeline latency.
-    nonisolated static let syncLeadSeconds: Double = 0.30
+    /// Vocal-onset lead matching Spotify's native lyrics timing (compensates CoreAudio output buffer & visual lead).
+    nonisolated static let syncLeadSeconds: Double = 0.50
 
     func activeLineIndex(at position: Double, duration: Double = 0) -> Int? {
         guard !lines.isEmpty else { return nil }
@@ -198,9 +209,38 @@ final class LyricsService {
                 continue
             }
 
+            // Strict duration sanity check: reject wrong track versions (e.g. 2:52 solo edit vs 3:49 feat. remix!)
+            if duration > 15,
+               let meta = json["metadata"] as? [String: Any],
+               let metaDur = parseDurationSeconds(meta["totalDuration"] ?? meta["duration"]),
+               abs(metaDur - duration) > 5.0 {
+                continue
+            }
+
             if let parsed = parseLyricsPlus(rawLines: rawLines, trackDuration: duration) {
                 return parsed
             }
+        }
+        return nil
+    }
+
+    private nonisolated static func parseDurationSeconds(_ raw: Any?) -> Double? {
+        if let num = raw as? NSNumber {
+            let v = num.doubleValue
+            return v > 1000 ? v / 1000.0 : v
+        }
+        guard let str = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty else {
+            return nil
+        }
+        if let direct = Double(str) {
+            return direct > 1000 ? direct / 1000.0 : direct
+        }
+        let parts = str.components(separatedBy: ":")
+        if parts.count == 2, let m = Double(parts[0]), let s = Double(parts[1]) {
+            return m * 60.0 + s
+        }
+        if parts.count == 3, let h = Double(parts[0]), let m = Double(parts[1]), let s = Double(parts[2]) {
+            return h * 3600.0 + m * 60.0 + s
         }
         return nil
     }
@@ -339,7 +379,8 @@ final class LyricsService {
         var searchComps = URLComponents(string: "https://lrclib.net/api/search")
         let query = [title, artist].filter { !$0.isEmpty }.joined(separator: " ")
         searchComps?.queryItems = [URLQueryItem(name: "q", value: query)]
-        if let url = searchComps?.url, let parsed = await requestAndParseSearch(url: url, duration: duration) {
+        if let url = searchComps?.url,
+           let parsed = await requestAndParseSearch(url: url, title: title, artist: artist, duration: duration) {
             if parsed.synced { return parsed }
             if plainFallback == nil { plainFallback = parsed }
         }
@@ -364,6 +405,8 @@ final class LyricsService {
 
     private nonisolated static func requestAndParseSearch(
         url: URL,
+        title: String,
+        artist: String,
         duration: Double
     ) async -> (lines: [LyricLine], synced: Bool, wordSynced: Bool)? {
         var req = URLRequest(url: url)
@@ -371,17 +414,72 @@ final class LyricsService {
         req.setValue("Luma/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              !arr.isEmpty else {
             return nil
         }
-        if let syncedEntry = arr.first(where: { ($0["syncedLyrics"] as? String)?.isEmpty == false }),
-           let res = extractLyrics(from: syncedEntry, duration: duration) {
-            return res
+
+        let normTitle = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let normArtist = artist.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Score every candidate by duration match + synced status + title/artist match + line completeness
+        // so remix / feat. versions (e.g. 229s vs 172s solo edit) ALWAYS pick the exact matching track!
+        let ranked = arr.sorted { a, b in
+            scoreLRCLibCandidate(a, normTitle: normTitle, normArtist: normArtist, targetDuration: duration)
+                > scoreLRCLibCandidate(b, normTitle: normTitle, normArtist: normArtist, targetDuration: duration)
         }
-        if let first = arr.first, let res = extractLyrics(from: first, duration: duration) {
-            return res
+
+        for entry in ranked {
+            if let res = extractLyrics(from: entry, duration: duration) {
+                return res
+            }
         }
         return nil
+    }
+
+    private nonisolated static func scoreLRCLibCandidate(
+        _ entry: [String: Any],
+        normTitle: String,
+        normArtist: String,
+        targetDuration: Double
+    ) -> Double {
+        var score: Double = 0
+        let syncedStr = (entry["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let plainStr = (entry["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !syncedStr.isEmpty {
+            score += 200
+            let lineCount = syncedStr.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+            score += min(35.0, Double(lineCount) * 0.5)
+        } else if !plainStr.isEmpty {
+            score += 20
+        } else {
+            return -1000
+        }
+
+        if targetDuration > 10, let entryDur = (entry["duration"] as? NSNumber)?.doubleValue, entryDur > 5 {
+            let diff = abs(entryDur - targetDuration)
+            if diff <= 2.5 {
+                score += 140
+            } else if diff <= 5.0 {
+                score += 80
+            } else if diff <= 10.0 {
+                score += 15
+            } else {
+                score -= min(180.0, diff * 2.5)
+            }
+        }
+
+        let candTitle = (entry["trackName"] as? String)?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let candArtist = (entry["artistName"] as? String)?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !normTitle.isEmpty {
+            if candTitle == normTitle { score += 45 }
+            else if candTitle.contains(normTitle) || normTitle.contains(candTitle) { score += 20 }
+        }
+        if !normArtist.isEmpty {
+            if candArtist == normArtist { score += 35 }
+            else if candArtist.contains(normArtist) || normArtist.contains(candArtist) { score += 25 }
+        }
+        return score
     }
 
     private nonisolated static func extractLyrics(
@@ -552,16 +650,17 @@ final class LyricsService {
 
         let totalWeight = max(0.1, weights.reduce(0, +))
 
-        // Estimate singing duration of the line (never crawl slowly over long 10s instrumental breaks!)
+        // Estimate brisk natural singing duration so word highlight keeps tight pace with vocals
+        // (including fast Vietnamese/rap verses) instead of dragging behind!
         let singingSpan: Double
         if let explicitEnd, explicitEnd > lineStart + 0.25 {
             singingSpan = explicitEnd - lineStart
         } else if let nextLineStart, nextLineStart > lineStart + 0.25 {
             let rawGap = nextLineStart - lineStart
-            let naturalMax = max(1.5, Double(matches.count) * 0.44 + 0.55)
-            singingSpan = min(rawGap * 0.92, naturalMax)
+            let naturalMax = max(1.1, Double(matches.count) * 0.30 + 0.28)
+            singingSpan = min(rawGap * 0.84, naturalMax)
         } else {
-            singingSpan = max(1.6, Double(matches.count) * 0.36)
+            singingSpan = max(1.3, Double(matches.count) * 0.28)
         }
 
         var cursorTime = lineStart

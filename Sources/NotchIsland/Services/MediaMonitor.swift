@@ -1238,11 +1238,14 @@ final class MediaMonitor {
             return pState & "|||" & trkName & "|||" & artName & "|||" & posSec & "|||" & durSec & "|||" & imgUrl & "|||" & tid
         end tell
         """
+        let queryStart = Date()
         let res = await AsyncOSAScript.run(script)
-        return await parseSpotifyResult(res.output)
+        let queryEnd = Date()
+        let midpointAnchor = queryStart.addingTimeInterval(queryEnd.timeIntervalSince(queryStart) * 0.5)
+        return await parseSpotifyResult(res.output, anchorDate: midpointAnchor)
     }
 
-    private static func parseSpotifyResult(_ raw: String?) async -> MediaState? {
+    private static func parseSpotifyResult(_ raw: String?, anchorDate: Date = Date()) async -> MediaState? {
         guard let raw, !raw.isEmpty else { return nil }
         let parts = raw.components(separatedBy: "|||")
         guard parts.count >= 6 else { return nil }
@@ -1270,6 +1273,7 @@ final class MediaMonitor {
             subtitle: artist,
             isPlaying: isPlaying,
             position: pos,
+            positionAnchorDate: anchorDate,
             duration: dur,
             artworkURL: artURL,
             hasActiveTrack: !title.isEmpty
