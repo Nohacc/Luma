@@ -878,16 +878,8 @@ private struct LockScreenLyricsPanel: View {
                     lineSpacing: 18,
                     horizontalPadding: 8,
                     isActive: isActive,
-                    syncOffset: lyrics.currentTrackOffset,
                     onSeekToSeconds: onSeekToSeconds
                 )
-                .overlay(alignment: .bottomTrailing) {
-                    if isSynced {
-                        LyricsOffsetPillView(lyrics: lyrics, compact: false)
-                            .padding(.trailing, 6)
-                            .padding(.bottom, 4)
-                    }
-                }
             }
         }
     }

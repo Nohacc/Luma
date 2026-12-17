@@ -322,7 +322,6 @@ struct SmoothLyricsView: NSViewRepresentable {
     let lineSpacing: CGFloat
     let horizontalPadding: CGFloat
     let isActive: Bool
-    var syncOffset: Double = 0
     let onSeekToSeconds: (Double) -> Void
 
     func makeNSView(context: Context) -> NativeLyricsNSView {
@@ -544,8 +543,7 @@ final class NativeLyricsNSView: NSView {
                     userScrollOffset = 0
                     activeIdx = idx
                     updateTargets(snapImmediately: false)
-                    let adjustedSec = max(0, t - (lyrics?.currentTrackOffset ?? 0))
-                    onSeekToSeconds?(adjustedSec)
+                    onSeekToSeconds?(t)
                 }
                 return
             }
@@ -646,7 +644,7 @@ final class NativeLyricsNSView: NSView {
             updateTargets(snapImmediately: snapScrollImmediately)
         }
         // Apply live 120fps word-by-word sweep on the active row (and smoothly finish previous row!)
-        let syncedTime = pos + LyricsService.syncLeadSeconds + lyrics.currentTrackOffset
+        let syncedTime = pos + LyricsService.syncLeadSeconds
         if let aIdx = activeIdx, rowLayers.indices.contains(aIdx) {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -787,7 +785,7 @@ final class NativeLyricsNSView: NSView {
         // 3. Smooth GPU opacity interpolation + active word-by-word mask update in ONE VSync transaction!
         let opFactor = Float(1.0 - exp(-dt * 11.5))
         var maxOpDelta: Float = 0
-        let syncedTime = pos + LyricsService.syncLeadSeconds + (lyrics?.currentTrackOffset ?? 0)
+        let syncedTime = pos + LyricsService.syncLeadSeconds
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1387,88 +1385,5 @@ private final class NativeProgressScrubberNSView: NSView {
 
         CATransaction.commit()
         return stillGliding
-    }
-}
-
-// MARK: - Subtle Per-Track Lyrics Sync Offset Nudger (-0.5s / 0s / +0.5s)
-
-struct LyricsOffsetPillView: View {
-    var lyrics: LyricsService
-    var compact: Bool = true
-    @State private var isHovering = false
-
-    private var hasOffset: Bool {
-        abs(lyrics.currentTrackOffset) >= 0.05
-    }
-
-    private var formattedOffset: String {
-        let v = lyrics.currentTrackOffset
-        if abs(v) < 0.05 { return "0.0s" }
-        let sign = v > 0 ? "+" : ""
-        return String(format: "%@%.1fs", sign, v)
-    }
-
-    var body: some View {
-        HStack(spacing: compact ? 2 : 4) {
-            Button {
-                lyrics.nudgeCurrentTrackOffset(by: -0.5)
-            } label: {
-                Text("−0.5")
-                    .font(.system(size: compact ? 8.5 : 10.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.90))
-                    .padding(.horizontal, compact ? 4.5 : 7)
-                    .padding(.vertical, compact ? 2.5 : 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Lùi lời -0.5s (khi lời chạy sớm hơn nhạc / MV có intro)")
-
-            Button {
-                if hasOffset {
-                    lyrics.resetCurrentTrackOffset()
-                }
-            } label: {
-                Text(formattedOffset)
-                    .font(.system(size: compact ? 8.5 : 10.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(hasOffset ? Color(red: 0.42, green: 0.94, blue: 0.68) : .white.opacity(0.55))
-                    .padding(.horizontal, compact ? 3 : 5)
-                    .padding(.vertical, compact ? 2.5 : 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(hasOffset ? "Bấm để đặt lại độ lệch về 0.0s" : "Độ lệch lời bài hát (tự nhớ theo từng bài)")
-
-            Button {
-                lyrics.nudgeCurrentTrackOffset(by: 0.5)
-            } label: {
-                Text("+0.5")
-                    .font(.system(size: compact ? 8.5 : 10.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.90))
-                    .padding(.horizontal, compact ? 4.5 : 7)
-                    .padding(.vertical, compact ? 2.5 : 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Đẩy lời +0.5s (khi lời chạy chậm hơn nhạc)")
-        }
-        .padding(.horizontal, compact ? 3 : 4)
-        .background(
-            Capsule()
-                .fill(Color.black.opacity(isHovering ? 0.62 : 0.38))
-        )
-        .overlay(
-            Capsule()
-                .stroke(
-                    hasOffset ? Color(red: 0.42, green: 0.94, blue: 0.68).opacity(0.38) : Color.white.opacity(0.18),
-                    lineWidth: 0.7
-                )
-        )
-        .opacity(isHovering ? 0.98 : (hasOffset ? 0.86 : 0.34))
-        .animation(.easeOut(duration: 0.16), value: isHovering)
-        .animation(.easeOut(duration: 0.16), value: hasOffset)
-        .onHover { isHovering = $0 }
     }
 }
