@@ -12,14 +12,28 @@ A lightweight, native macOS Dynamic Island app built in **Swift 6** (SwiftUI + A
 - **Timetable (`TKB`) & Exam Countdown (`Lịch thi`):** Import `.ics` schedules with semester separation, school-week navigation, holiday (`EXDATE`) support, file manager, and 4-stage exam reminders (`7d`, `3d`, `1d`, `2h`).
 - **Floating Drop Box & Shelf (`Tệp`) with Native Quick Look:** Smart file-drag detection near your cursor (zero false triggers in games/text selection), file size & PDF page count / folder item badges, drag-and-drop in/out, AirDrop sharing, and `Space` Quick Look preview with automatic Drop Box dodging.
 
+## Download & Install (Ready-to-Use DMG)
+1. Download the latest installer: **[Luma.dmg](https://github.com/Nohacc/Luma/releases/latest/download/Luma.dmg)**
+2. Open `Luma.dmg` and drag **Luma** into **Applications**.
+3. Launch **Luma** from Applications (or Spotlight).
+
+> **First launch note (macOS Gatekeeper):** Because Luma is an open-source app signed ad-hoc without a paid Apple Developer ID notarization certificate, macOS may block the first launch after downloading from the internet. To allow it in 1 second, run:
+> ```bash
+> xattr -cr /Applications/Luma.app && open /Applications/Luma.app
+> ```
+> *(Or right-click `Luma.app` → **Open**, or go to **System Settings → Privacy & Security → Open Anyway**.)*
+
 ## Requirements
 - Apple Silicon Mac (`arm64`)
 - macOS 14.0+ (macOS 26 Tahoe recommended for native `NSGlassEffectView` Liquid Glass; falls back to `NSVisualEffectView` on macOS 14–15)
-- Swift 6 / Xcode Command Line Tools
+- Swift 6 / Xcode Command Line Tools *(only required if building from source)*
 
-## Build & Run
+## Build from Source & Package DMG
 ```bash
-chmod +x scripts/build_app.sh
+chmod +x scripts/build_app.sh scripts/create_dmg.sh
 ./scripts/build_app.sh
 open build/Luma.app
+
+# Package distributable Luma.dmg
+./scripts/create_dmg.sh
 ```
