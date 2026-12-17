@@ -68,6 +68,7 @@ final class MediaMonitor {
     private var selectionGeneration: Int = 0
     private var seekLockUntil: CFAbsoluteTime = 0
     private var seekTargetPosition: Double = 0
+    private var pendingSeekTask: Task<Void, Never>?
     private var playStateLockUntil: CFAbsoluteTime = 0
     private var lockedIsPlaying: Bool = false
 
@@ -146,21 +147,29 @@ final class MediaMonitor {
         if dur > 0 { next.duration = dur }
         next.hasActiveTrack = !next.title.isEmpty
 
-        if let positionSec {
+        if isScrubbing && !trackChanged && self.state.source == .spotify {
+            next.position = self.state.position
+            next.positionAnchorDate = self.state.positionAnchorDate
+        } else if let positionSec {
             let now = CFAbsoluteTimeGetCurrent()
-            if now < seekLockUntil && abs(positionSec - seekTargetPosition) > 3.0 {
-                // Keep our seeked position anchored smoothly
-                let currentLive = self.state.interpolatedPosition(at: Date())
-                next.position = currentLive
-                next.positionAnchorDate = Date()
-            } else if !trackChanged && wasPlaying == isPlaying && abs(positionSec - self.state.interpolatedPosition(at: Date())) < 1.3 {
-                // Small AppleScript jitter (<1.3s) -> keep existing smooth continuous anchor!
+            let currentLive = self.state.interpolatedPosition(at: Date())
+            if now < seekLockUntil {
+                if abs(positionSec - seekTargetPosition) <= 3.5 && abs(positionSec - currentLive) < 2.2 {
+                    // Seek landed smoothly: keep our continuous anchor so bar NEVER snaps backwards!
+                    seekLockUntil = 0
+                    next.position = self.state.position
+                    next.positionAnchorDate = self.state.positionAnchorDate
+                } else {
+                    next.position = self.state.position
+                    next.positionAnchorDate = self.state.positionAnchorDate
+                }
+            } else if !trackChanged && wasPlaying == isPlaying && abs(positionSec - currentLive) < 1.6 {
+                // Small AppleScript/notification jitter (<1.6s) -> keep existing smooth continuous anchor!
                 next.position = self.state.position
                 next.positionAnchorDate = self.state.positionAnchorDate
             } else {
                 next.position = positionSec
                 next.positionAnchorDate = Date()
-                if now < seekLockUntil { seekLockUntil = 0 }
             }
         } else {
             // Preserve live interpolated position when notification omits Playback Position
@@ -657,10 +666,14 @@ final class MediaMonitor {
         guard state.hasActiveTrack, state.duration > 0 else { return }
         let livePos = state.interpolatedPosition(at: Date())
         let targetSec = max(0, min(state.duration, livePos + deltaSeconds))
-        seek(to: targetSec / state.duration)
+        seekInternal(to: targetSec / state.duration, debounceMs: 115)
     }
 
     func seek(to fraction: Double) {
+        seekInternal(to: fraction, debounceMs: 0)
+    }
+
+    private func seekInternal(to fraction: Double, debounceMs: Int) {
         guard state.duration > 0 else { return }
         let targetSec = max(0, min(state.duration, fraction * state.duration))
         let nowDate = Date()
@@ -669,14 +682,21 @@ final class MediaMonitor {
         seekTargetPosition = targetSec
         // Hold seek lock briefly so any in-flight background poll with the OLD position
         // NEVER snaps the scrubber or lyrics backwards!
-        seekLockUntil = CFAbsoluteTimeGetCurrent() + 2.0
+        seekLockUntil = CFAbsoluteTimeGetCurrent() + 2.4
         let source = state.source
         if var snap = sourceCache[source] {
             snap.state.position = targetSec
             snap.state.positionAnchorDate = nowDate
             sourceCache[source] = snap
         }
-        Task {
+        // Coalesce rapid arrow-key seeks into a single clean AppleScript command so holding ←/→
+        // glides smoothly without flooding Spotify/Safari/Chrome with 10 osascript processes/sec!
+        pendingSeekTask?.cancel()
+        pendingSeekTask = Task {
+            if debounceMs > 0 {
+                try? await Task.sleep(for: .milliseconds(debounceMs))
+                if Task.isCancelled { return }
+            }
             switch source {
             case .spotify:
                 _ = await AsyncOSAScript.run("tell application \"Spotify\" to set player position to \(targetSec)")
@@ -698,13 +718,18 @@ final class MediaMonitor {
         if now < seekLockUntil {
             if abs(polled - seekTargetPosition) <= 3.5 {
                 seekLockUntil = 0
+                // Seek landed cleanly! If polled is within 2.2s of our smooth live clock, keep our
+                // continuous anchor untouched so releasing a drag NEVER snaps backwards by 0.5–1.2s!
+                if abs(polled - livePos) < 2.2 {
+                    return (self.state.position, self.state.positionAnchorDate)
+                }
                 return (polled, nowDate)
             }
             return (self.state.position, self.state.positionAnchorDate)
         }
-        // Smooth anti-jitter deadband: if playing the same track and AppleScript latency drift is < 1.35s,
-        // keep our continuous 60fps anchor untouched so the scrubber NEVER ticks/jumps every 1.2s!
-        if self.state.isPlaying && abs(polled - livePos) < 1.35 {
+        // Smooth anti-jitter deadband: if playing the same track and AppleScript latency drift is < 1.6s,
+        // keep our continuous 60/120fps anchor untouched so the scrubber glides straight forward!
+        if self.state.isPlaying && abs(polled - livePos) < 1.6 {
             return (self.state.position, self.state.positionAnchorDate)
         }
         return (polled, nowDate)
@@ -863,6 +888,11 @@ final class MediaMonitor {
                 let resolvedPos = resolvedPositionRespectingSeekLock(polled: nextState.position, source: nextState.source)
                 nextState.position = resolvedPos.pos
                 nextState.positionAnchorDate = resolvedPos.anchor
+                // Keep existing artworkURL if valid artwork is already shown for this exact track
+                // (prevents Spotify oEmbed 300px vs AppleScript 640px URL churn triggering SwiftUI diffs!)
+                if self.artworkImage != nil, let existingArt = self.state.artworkURL, !existingArt.isEmpty {
+                    nextState.artworkURL = existingArt
+                }
                 if CFAbsoluteTimeGetCurrent() < playStateLockUntil {
                     if nextState.isPlaying == lockedIsPlaying {
                         playStateLockUntil = 0
