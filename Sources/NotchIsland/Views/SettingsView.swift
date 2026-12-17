@@ -162,6 +162,9 @@ struct SettingsView: View {
             Divider()
 
             HStack {
+                Button("Thoát Luma", role: .destructive) {
+                    NSApp.terminate(nil)
+                }
                 Spacer()
                 Button("Đóng") {
                     onClose()

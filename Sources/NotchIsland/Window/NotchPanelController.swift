@@ -64,13 +64,13 @@ final class NotchViewModel {
 
     var collapsedWidth: CGFloat {
         if !hasPhysicalNotch {
-            // Non-notched displays (MacBook Air M1, iMac, external displays):
-            // Floating iPhone-style Dynamic Island pill with ambient info or compact track title!
+            // Non-notched displays (MacBook Air M1, MacBook Pro 13", iMac, external monitors):
+            // MacBook Pro OLED-inspired chunky, balanced capsule pill (never skinny or elongated!)
             if MediaMonitor.shared.state.hasActiveTrack {
                 let hasExam = ExamStore.shared.upcomingExams.first != nil
-                return hasExam ? 316 : 264
+                return hasExam ? 284 : 228
             }
-            return ExamStore.shared.upcomingExams.first != nil ? 200 : 164
+            return ExamStore.shared.upcomingExams.first != nil ? 196 : 146
         }
 
         let base = physicalNotchWidth
@@ -114,7 +114,8 @@ final class NotchViewModel {
             // the camera without protruding into the app window below!
             return max(33.5, ceil(physicalNotchHeight) + 1.5)
         }
-        return MediaMonitor.shared.state.hasActiveTrack ? 30 : 28
+        // MacBook Pro OLED capsule thickness: chunky & balanced 34pt idle / 36pt playing
+        return MediaMonitor.shared.state.hasActiveTrack ? 36 : 34
     }
 
     private init() {}
@@ -379,12 +380,13 @@ final class NotchContainerNSView: NSView {
         targetW = info.size.width
         targetH = info.size.height
         targetCenterOffsetX = info.centerOffsetX
-        // Flush at top edge (0px gap!) with smooth rounded pill corners (`16pt`)
-        targetTopOffset = info.hasPhysicalNotch ? 0 : 6
-        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : 16)
-        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : 16)
+        // Flush at top edge (0px gap!) on notched Macs; sleek 5pt float for MacBook Pro OLED pill on non-notched Macs
+        targetTopOffset = info.hasPhysicalNotch ? 0 : 5
+        let collapsedRadius: CGFloat = info.hasPhysicalNotch ? 16 : (info.size.height * 0.5)
+        targetTopR = info.isExpanded ? 18 : (info.isBanner ? 14 : collapsedRadius)
+        targetBotR = info.isExpanded ? 26 : (info.isBanner ? 20 : collapsedRadius)
         targetDipDepth = 0
-        targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : (info.hasPhysicalNotch ? 0.0 : 0.22))
+        targetShadow = info.isExpanded ? 0.36 : (info.isBanner ? 0.24 : (info.hasPhysicalNotch ? 0.0 : 0.28))
         // Banner stays sleek deep black like Notchy HUD/Toast; Expanded morphs into translucent Liquid Glass!
         targetExpandProgress = info.isExpanded ? 1.0 : 0.0
 
@@ -533,7 +535,7 @@ final class NotchContainerNSView: NSView {
         ambientTintLayer.opacity = Float(p * 0.85)
         let collapsedRimOpacity: CGFloat = {
             if isBannerVisible { return 0.42 }
-            if !currentHasPhysicalNotch { return 0.26 }
+            if !currentHasPhysicalNotch { return 0.30 }
             return hasCollapsedWings ? 0.22 : 0.0
         }()
         borderGradientLayer.opacity = Float(max(p, collapsedRimOpacity))
@@ -557,7 +559,7 @@ final class NotchContainerNSView: NSView {
         // Warm album-accent glow rim appears smoothly on BOTH collapsed & expanded while playing!
         let glowVisibility: CGFloat = {
             if isBannerVisible { return 0 }
-            if !currentHasPhysicalNotch { return max(p, 0.62) }
+            if !currentHasPhysicalNotch { return max(p, 0.76) }
             return max(p, hasCollapsedWings ? 0.72 : 0.0)
         }()
         let effectiveGlow = Float(curGlowAlpha * glowVisibility)
@@ -577,8 +579,8 @@ final class NotchContainerNSView: NSView {
         topCornerRadius: CGFloat,
         bottomCornerRadius: CGFloat
     ) -> CGPath {
-        let r = min(bottomCornerRadius, rect.height * 0.48, rect.width * 0.25)
-        let rt = min(topCornerRadius, rect.height * 0.48, rect.width * 0.25)
+        let r = min(bottomCornerRadius, rect.height * 0.499, rect.width * 0.499)
+        let rt = min(topCornerRadius, rect.height * 0.499, rect.width * 0.499)
         let path = CGMutablePath()
         // Bottom-left AppKit coords: maxY is TOP, minY is BOTTOM
         path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
@@ -603,8 +605,8 @@ final class NotchContainerNSView: NSView {
         notchCutoutWidth: CGFloat,
         notchCutoutDepth: CGFloat
     ) -> CGPath {
-        let rt = min(topCornerRadius, rect.height * 0.48, rect.width * 0.25)
-        let rb = min(bottomCornerRadius, rect.height * 0.48, rect.width * 0.25)
+        let rt = min(topCornerRadius, rect.height * 0.499, rect.width * 0.499)
+        let rb = min(bottomCornerRadius, rect.height * 0.499, rect.width * 0.499)
 
         // If no cutout dip (non-notched display or narrow collapsed pill), use crisp continuous rounded rect
         let minWidthForDip = notchCutoutWidth + rt * 2 + 24
@@ -921,7 +923,7 @@ final class NotchPanelController {
                 h = self.vm.collapsedHeight
                 centerOffsetX = self.vm.collapsedCenterOffsetX
             }
-            let topOffset: CGFloat = self.vm.hasPhysicalNotch ? 0 : 6
+            let topOffset: CGFloat = self.vm.hasPhysicalNotch ? 0 : 5
             return (CGSize(width: w, height: h), centerOffsetX, topOffset, isExp, isBanner, self.vm.hasPhysicalNotch)
         }
         container.onDropHoverChanged = { [weak self] targeted in

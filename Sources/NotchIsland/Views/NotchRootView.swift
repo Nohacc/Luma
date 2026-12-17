@@ -127,19 +127,20 @@ struct NotchRootView: View {
 
         return Group {
             if media.state.hasActiveTrack {
+                // State 2 — Music Playing (MacBook Pro OLED Compact Capsule: 228×36)
                 HStack(spacing: 8) {
-                    miniAlbumThumb
+                    miniAlbumThumbView(diameter: 26)
 
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Text(media.state.title)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
 
                         if !media.state.subtitle.isEmpty {
-                            Text(media.state.subtitle)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.52))
+                            Text("— \(media.state.subtitle)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.48))
                                 .lineLimit(1)
                         }
                     }
@@ -149,10 +150,10 @@ struct NotchRootView: View {
                     if let exam = upcomingExam {
                         let urgency = exam.urgency()
                         Text(exam.compactPillText())
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .foregroundStyle(urgency.accentColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
                             .background(urgency.accentColor.opacity(0.16), in: Capsule())
                             .lineLimit(1)
                     }
@@ -161,83 +162,77 @@ struct NotchRootView: View {
                         AudioWaveformView(
                             isPlaying: media.state.isPlaying && !vm.isExpanded,
                             barCount: 5,
-                            maxHeight: 14,
-                            barWidth: 2.2,
+                            maxHeight: 15.5,
+                            barWidth: 2.3,
                             spacing: 2.2,
                             accentColor: media.artworkAccentColor
                         )
                     }
                 }
-                .padding(.leading, 5)
-                .padding(.trailing, 10)
+                .padding(.leading, 6)
+                .padding(.trailing, 12)
             } else {
-                HStack(spacing: 7) {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color(red: 0.36, green: 0.72, blue: 1.0), Color(red: 0.64, green: 0.44, blue: 1.0)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                // State 1 — Idle (MacBook Pro OLED Pill: 146×34 — Luma waveform emblem + emerald dot | battery ring + %)
+                HStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [Color(red: 0.36, green: 0.72, blue: 1.0), Color(red: 0.64, green: 0.44, blue: 1.0)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
                             )
-                        )
 
-                    Circle()
-                        .fill(Color(red: 0.24, green: 0.88, blue: 0.52))
-                        .frame(width: 5, height: 5)
-                        .shadow(color: Color(red: 0.24, green: 0.88, blue: 0.52).opacity(0.75), radius: 3)
+                        Circle()
+                            .fill(Color(red: 0.24, green: 0.88, blue: 0.52))
+                            .frame(width: 5.5, height: 5.5)
+                            .shadow(color: Color(red: 0.24, green: 0.88, blue: 0.52).opacity(0.80), radius: 3.5)
+                    }
 
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 10)
 
                     if let exam = upcomingExam {
                         let urgency = exam.urgency()
                         Text("\(exam.courseCode) · \(exam.compactPillText())")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .foregroundStyle(urgency.accentColor)
                             .lineLimit(1)
                     } else {
-                        TimelineView(.everyMinute) { timeline in
-                            HStack(spacing: 5) {
-                                Text(Self.compactClockText(timeline.date))
-                                    .foregroundStyle(.white.opacity(0.95))
-                                Text("·")
-                                    .foregroundStyle(.white.opacity(0.38))
-                                Text("\(battery.percentage)%")
-                                    .foregroundStyle(.white.opacity(0.86))
+                        HStack(spacing: 6) {
+                            ZStack {
+                                Circle()
+                                    .stroke(Color.white.opacity(0.20), lineWidth: 1.8)
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(max(0.04, min(1.0, Double(battery.percentage) / 100.0))))
+                                    .stroke(
+                                        battery.isCharging
+                                            ? Color(red: 0.24, green: 0.88, blue: 0.52)
+                                            : (battery.percentage <= 20 ? Color.orange : Color.white.opacity(0.95)),
+                                        style: StrokeStyle(lineWidth: 1.9, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
                             }
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
+                            .frame(width: 14.5, height: 14.5)
+
+                            Text("\(battery.percentage)%")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(
+                                    battery.percentage <= 20
+                                        ? Color.orange.opacity(0.96)
+                                        : Color.white.opacity(0.92)
+                                )
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
-
-                    Spacer(minLength: 0)
-
-                    // Micro circular battery indicator ring
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white.opacity(0.18), lineWidth: 1.6)
-                        Circle()
-                            .trim(from: 0, to: CGFloat(max(0.04, min(1.0, Double(battery.percentage) / 100.0))))
-                            .stroke(
-                                battery.isCharging
-                                    ? Color(red: 0.24, green: 0.88, blue: 0.52)
-                                    : (battery.percentage <= 20 ? Color.orange : Color.white.opacity(0.92)),
-                                style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
-                            )
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 13.5, height: 13.5)
                 }
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 14)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private static func compactClockText(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt.string(from: date)
     }
 
     private var notchedCollapsedContent: some View {
@@ -349,7 +344,14 @@ struct NotchRootView: View {
 
     @ViewBuilder
     private var miniAlbumThumb: some View {
+        miniAlbumThumbView(diameter: 24)
+    }
+
+    @ViewBuilder
+    private func miniAlbumThumbView(diameter: CGFloat) -> some View {
         let shouldSpin = media.state.isPlaying && !vm.isExpanded
+        let artSize = diameter - 3.0
+        let ringSize = diameter - 1.5
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldSpin)) { timeline in
             let angle = shouldSpin
                 ? Angle.degrees((timeline.date.timeIntervalSinceReferenceDate * 36.0).truncatingRemainder(dividingBy: 360.0))
@@ -360,7 +362,7 @@ struct NotchRootView: View {
                     Image(nsImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: 21, height: 21)
+                        .frame(width: artSize, height: artSize)
                         .clipShape(Circle())
                 } else {
                     Circle()
@@ -371,7 +373,7 @@ struct NotchRootView: View {
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 21, height: 21)
+                        .frame(width: artSize, height: artSize)
                         .overlay(
                             Image(systemName: "music.note")
                                 .font(.system(size: 9.5, weight: .bold))
@@ -395,10 +397,10 @@ struct NotchRootView: View {
                         .stroke(media.artworkAccentColor, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
-                .frame(width: 22.5, height: 22.5)
+                .frame(width: ringSize, height: ringSize)
             }
         }
-        .frame(width: 24, height: 24)
+        .frame(width: diameter, height: diameter)
     }
 
     // MARK: - Expanded State
