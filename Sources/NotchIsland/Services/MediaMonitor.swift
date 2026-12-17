@@ -652,6 +652,13 @@ final class MediaMonitor {
         }
     }
 
+    func seekRelative(by deltaSeconds: Double) {
+        guard state.hasActiveTrack, state.duration > 0 else { return }
+        let livePos = state.interpolatedPosition(at: Date())
+        let targetSec = max(0, min(state.duration, livePos + deltaSeconds))
+        seek(to: targetSec / state.duration)
+    }
+
     func seek(to fraction: Double) {
         guard state.duration > 0 else { return }
         let targetSec = max(0, min(state.duration, fraction * state.duration))

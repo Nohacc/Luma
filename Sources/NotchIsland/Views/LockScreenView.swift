@@ -103,16 +103,19 @@ struct LockScreenView: View {
                             .allowsHitTesting(false)
                     }
                     Spacer()
+                    let showDock = controller.isPresented && !controller.isDockHidden
                     bottomControlDock
                         .padding(.bottom, 26)
-                        .opacity(controller.isPresented ? 1 : 0)
-                        .offset(y: controller.isPresented ? 0 : 22)
+                        .opacity(showDock ? 1 : 0)
+                        .offset(y: showDock ? 0 : 28)
+                        .allowsHitTesting(showDock)
                         .animation(
-                            controller.isPresented
-                                ? .timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.48).delay(0.04)
-                                : .easeOut(duration: 0.18),
-                            value: controller.isPresented
+                            showDock
+                                ? .timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.42)
+                                : .easeOut(duration: 0.22),
+                            value: showDock
                         )
+                        .help("Nhấn ⌘H để ẩn/hiện thanh điều khiển")
                 }
                 .animation(.spring(response: 0.24, dampingFraction: 0.86), value: SystemHUDMonitor.shared.activeHUD != nil)
                 .frame(width: screenSize.width, height: screenSize.height)

@@ -9,31 +9,61 @@ private final class LockScreenWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 
     override func sendEvent(_ event: NSEvent) {
-        // Intercept Spacebar & 1/2/3 BEFORE any focused SwiftUI button can consume them!
-        if event.type == .keyDown,
-           !event.isARepeat,
-           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-            switch event.keyCode {
-            case 49: // Space -> Play/Pause
-                SystemHUDMonitor.shared.triggerSpacePlayPauseDebounced()
+        // Intercept Command+H (toggle dock), Space/F8 (play/pause), F7/F9 (prev/next),
+        // Left/Right (±5s seek), and 1/2/3 BEFORE any focused SwiftUI button or system menu consumes them!
+        if event.type == .keyDown {
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if mods == .command && event.keyCode == 4 && !event.isARepeat { // Command + H -> toggle dock
+                LockScreenPanelController.shared.toggleDockHiddenDebounced()
                 return
-            case 18, 83: // "1" -> Gọn
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    AppSettings.shared.lockScreenStyle = .widget
+            }
+            if mods.isEmpty {
+                switch event.keyCode {
+                case 49, 100: // Space / F8 -> Play/Pause
+                    if !event.isARepeat {
+                        SystemHUDMonitor.shared.triggerSpacePlayPauseDebounced()
+                    }
+                    return
+                case 98: // F7 -> Previous track
+                    if !event.isARepeat {
+                        SystemHUDMonitor.shared.triggerTrackStepDebounced(next: false)
+                    }
+                    return
+                case 101: // F9 -> Next track
+                    if !event.isARepeat {
+                        SystemHUDMonitor.shared.triggerTrackStepDebounced(next: true)
+                    }
+                    return
+                case 123: // Left arrow -> Rewind 5s
+                    SystemHUDMonitor.shared.triggerRelativeSeekDebounced(by: -5.0)
+                    return
+                case 124: // Right arrow -> Forward 5s
+                    SystemHUDMonitor.shared.triggerRelativeSeekDebounced(by: 5.0)
+                    return
+                case 18, 83: // "1" -> Gọn
+                    if !event.isARepeat {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            AppSettings.shared.lockScreenStyle = .widget
+                        }
+                    }
+                    return
+                case 19, 84: // "2" -> Lời bài hát
+                    if !event.isARepeat {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            AppSettings.shared.lockScreenStyle = .lyrics
+                        }
+                    }
+                    return
+                case 20, 85: // "3" -> Bìa nhạc
+                    if !event.isARepeat {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            AppSettings.shared.lockScreenStyle = .artwork
+                        }
+                    }
+                    return
+                default:
+                    break
                 }
-                return
-            case 19, 84: // "2" -> Lời bài hát
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    AppSettings.shared.lockScreenStyle = .lyrics
-                }
-                return
-            case 20, 85: // "3" -> Bìa nhạc
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    AppSettings.shared.lockScreenStyle = .artwork
-                }
-                return
-            default:
-                break
             }
         }
         super.sendEvent(event)
@@ -43,12 +73,16 @@ private final class LockScreenWindow: NSWindow {
         switch event.keyCode {
         case 53: // Esc -> Unlock / Exit StandBy Lock Screen
             onDismissRequested?()
-        case 49: // Space -> Play/Pause
+        case 49, 100: // Space / F8 -> Play/Pause
             SystemHUDMonitor.shared.triggerSpacePlayPauseDebounced()
-        case 123: // Left arrow -> Previous track
-            MediaMonitor.shared.previousTrack()
-        case 124: // Right arrow -> Next track
-            MediaMonitor.shared.nextTrack()
+        case 98: // F7 -> Previous track
+            SystemHUDMonitor.shared.triggerTrackStepDebounced(next: false)
+        case 101: // F9 -> Next track
+            SystemHUDMonitor.shared.triggerTrackStepDebounced(next: true)
+        case 123: // Left arrow -> Rewind 5s
+            SystemHUDMonitor.shared.triggerRelativeSeekDebounced(by: -5.0)
+        case 124: // Right arrow -> Forward 5s
+            SystemHUDMonitor.shared.triggerRelativeSeekDebounced(by: 5.0)
         case 18, 83: // "1" -> Widget style
             withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                 AppSettings.shared.lockScreenStyle = .widget
@@ -74,12 +108,23 @@ final class LockScreenPanelController {
 
     var isVisible: Bool = false
     var isPresented: Bool = false
+    var isDockHidden: Bool = false
     var wallpaperImage: NSImage? = nil
     var aerialVideoURL: URL? = nil
 
     private var window: LockScreenWindow?
     private var hasLoadedWallpaper: Bool = false
     private var animationGeneration: Int = 0
+    private var lastDockToggleAt: CFAbsoluteTime = 0
+
+    func toggleDockHiddenDebounced() {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard (now - lastDockToggleAt) > 0.15 else { return }
+        lastDockToggleAt = now
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+            isDockHidden.toggle()
+        }
+    }
 
     private init() {}
 

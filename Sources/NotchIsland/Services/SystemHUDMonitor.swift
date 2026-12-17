@@ -55,8 +55,11 @@ final class SystemHUDMonitor {
     private var eventTap: CFMachPort?
     private var eventTapRunLoopSource: CFRunLoopSource?
     private var lastInterceptedHUDKey: Int32? = nil
+    private var lastInterceptedMediaKey: Int32? = nil
     private var lastTapRetryAt: CFAbsoluteTime = 0
     private var lastSpacePlayPauseAt: CFAbsoluteTime = 0
+    private var lastRelativeSeekAt: CFAbsoluteTime = 0
+    private var lastTrackStepAt: CFAbsoluteTime = 0
 
     private var lastKnownVolume: Float = -1
     private var lastKnownMuted: Bool = false
@@ -113,13 +116,33 @@ final class SystemHUDMonitor {
         }
     }
 
-    /// Debounced Space Play/Pause shared between CGEventTap and LockScreenWindow fallback
-    /// so pressing Space NEVER triggers a double toggle!
+    /// Debounced Space/F8 Play/Pause shared between CGEventTap and LockScreenWindow fallback
+    /// so pressing Space or F8 NEVER triggers a double toggle!
     func triggerSpacePlayPauseDebounced() {
         let now = CFAbsoluteTimeGetCurrent()
         guard (now - lastSpacePlayPauseAt) > 0.14 else { return }
         lastSpacePlayPauseAt = now
         MediaMonitor.shared.togglePlayPause()
+    }
+
+    /// Debounced ±5s relative seek for Left / Right arrows
+    func triggerRelativeSeekDebounced(by deltaSeconds: Double) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard (now - lastRelativeSeekAt) > 0.10 else { return }
+        lastRelativeSeekAt = now
+        MediaMonitor.shared.seekRelative(by: deltaSeconds)
+    }
+
+    /// Debounced Previous / Next track for F7 / F9 keys
+    func triggerTrackStepDebounced(next: Bool) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard (now - lastTrackStepAt) > 0.16 else { return }
+        lastTrackStepAt = now
+        if next {
+            MediaMonitor.shared.nextTrack()
+        } else {
+            MediaMonitor.shared.previousTrack()
+        }
     }
 
     func dismissImmediately() {
@@ -331,33 +354,58 @@ final class SystemHUDMonitor {
     }
 
     private func handleKeyDownTap(keyCode: Int64, isRepeat: Bool, flagsRaw: UInt64) -> Bool {
-        // Space (49) -> Play/Pause, Left (123) / Right (124) -> Prev/Next,
-        // 1/2/3 in Lock Screen -> Gọn / Lời bài hát / Bìa nhạc,
+        // Space (49) / F8 (100) -> Play/Pause
+        // F7 (98) / F9 (101) -> Previous / Next track
+        // Left (123) / Right (124) -> Seek -5s / +5s
+        // Command+H (4) in Lock Screen -> Toggle bottom dock visibility
+        // 1/2/3 in Lock Screen -> Gọn / Lời bài hát / Bìa nhạc
         // 1/2/3/4/5 in Dynamic Island -> Nhạc / TKB / Lịch thi / Tệp / Nhớ tạm
-        guard !isRepeat else { return false }
         let flags = CGEventFlags(rawValue: flagsRaw)
-        let blockedMods: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
-        guard flags.intersection(blockedMods).isEmpty else { return false }
+        let modMask: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+        let activeMods = flags.intersection(modMask)
 
-        // Lock Screen active: Space + 1/2/3
+        // Lock Screen active: Command + H toggles dock, plus Space/F7/F8/F9/Left/Right/1-3
         if LockScreenPanelController.shared.isPresented {
+            if activeMods == .maskCommand && keyCode == 4 && !isRepeat {
+                LockScreenPanelController.shared.toggleDockHiddenDebounced()
+                return true
+            }
+            guard activeMods.isEmpty else { return false }
             switch keyCode {
-            case 49:
-                triggerSpacePlayPauseDebounced()
+            case 49, 100: // Space / F8 -> Play/Pause
+                if !isRepeat { triggerSpacePlayPauseDebounced() }
+                return true
+            case 98: // F7 -> Previous track
+                if !isRepeat { triggerTrackStepDebounced(next: false) }
+                return true
+            case 101: // F9 -> Next track
+                if !isRepeat { triggerTrackStepDebounced(next: true) }
+                return true
+            case 123: // Left arrow -> Rewind 5s
+                triggerRelativeSeekDebounced(by: -5.0)
+                return true
+            case 124: // Right arrow -> Forward 5s
+                triggerRelativeSeekDebounced(by: 5.0)
                 return true
             case 18, 83:
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    AppSettings.shared.lockScreenStyle = .widget
+                if !isRepeat {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        AppSettings.shared.lockScreenStyle = .widget
+                    }
                 }
                 return true
             case 19, 84:
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    AppSettings.shared.lockScreenStyle = .lyrics
+                if !isRepeat {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        AppSettings.shared.lockScreenStyle = .lyrics
+                    }
                 }
                 return true
             case 20, 85:
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                    AppSettings.shared.lockScreenStyle = .artwork
+                if !isRepeat {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        AppSettings.shared.lockScreenStyle = .artwork
+                    }
                 }
                 return true
             default:
@@ -365,43 +413,87 @@ final class SystemHUDMonitor {
             }
         }
 
+        guard activeMods.isEmpty else { return false }
+
         // Dynamic Island expanded: 1/2/3/4/5 -> switch tabs smoothly
-        let notchTabForKey: NotchTab? = {
-            switch keyCode {
-            case 18, 83: return .music
-            case 19, 84: return .tkb
-            case 20, 85: return .exams
-            case 21, 86: return .shelf
-            case 23, 87: return .clipboard
-            default: return nil
+        if !isRepeat {
+            let notchTabForKey: NotchTab? = {
+                switch keyCode {
+                case 18, 83: return .music
+                case 19, 84: return .tkb
+                case 20, 85: return .exams
+                case 21, 86: return .shelf
+                case 23, 87: return .clipboard
+                default: return nil
+                }
+            }()
+            if let tab = notchTabForKey, NotchPanelController.shared.shouldHandleNotchTabShortcut() {
+                NotchPanelController.shared.selectTabViaShortcut(tab)
+                return true
             }
-        }()
-        if let tab = notchTabForKey, NotchPanelController.shared.shouldHandleNotchTabShortcut() {
-            NotchPanelController.shared.selectTabViaShortcut(tab)
-            return true
         }
 
-        // Dynamic Island expanded: Space / Left / Right -> music control
-        if keyCode == 49 {
-            if NotchPanelController.shared.shouldHandleSpaceForMedia() {
-                triggerSpacePlayPauseDebounced()
+        // Dynamic Island expanded: Space / F8 (Play/Pause), F7 / F9 (Prev/Next), Left / Right (±5s seek)
+        if NotchPanelController.shared.shouldHandleSpaceForMedia() {
+            switch keyCode {
+            case 49, 100: // Space / F8 -> Play/Pause
+                if !isRepeat { triggerSpacePlayPauseDebounced() }
                 return true
-            }
-        } else if keyCode == 123 || keyCode == 124 {
-            if NotchPanelController.shared.shouldHandleSpaceForMedia() {
-                if keyCode == 123 {
-                    MediaMonitor.shared.previousTrack()
-                } else {
-                    MediaMonitor.shared.nextTrack()
-                }
+            case 98: // F7 -> Previous track
+                if !isRepeat { triggerTrackStepDebounced(next: false) }
                 return true
+            case 101: // F9 -> Next track
+                if !isRepeat { triggerTrackStepDebounced(next: true) }
+                return true
+            case 123: // Left arrow -> Rewind 5s
+                triggerRelativeSeekDebounced(by: -5.0)
+                return true
+            case 124: // Right arrow -> Forward 5s
+                triggerRelativeSeekDebounced(by: 5.0)
+                return true
+            default:
+                break
             }
         }
         return false
     }
 
     private func handleSysDefinedTap(data1: Int, flagsRaw: UInt64) -> Bool {
-        // Hardware Volume (F10/F11/F12) & Brightness (F1/F2) keys -> swallow to hide macOS native HUD!
+        let keyCode = Int32((data1 & 0xFFFF0000) >> 16)
+        let keyFlags = data1 & 0x0000FFFF
+        let keyState = (keyFlags & 0xFF00) >> 8
+        let isKeyDown = (keyState == 0x0A)
+        let isKeyUp = (keyState == 0x0B)
+
+        // 1. Hardware Media Keys (MacBook F7=Rewind(20)/Prev(18), F8=Play(16), F9=Fast(19)/Next(17))
+        // Intercept cleanly while Lock Screen or Dynamic Island is open so they control Luma's active
+        // Spotify / Apple Music / YouTube source directly without double-triggering!
+        if keyCode == 16 || keyCode == 17 || keyCode == 18 || keyCode == 19 || keyCode == 20 {
+            if isKeyUp {
+                if lastInterceptedMediaKey == keyCode {
+                    lastInterceptedMediaKey = nil
+                    return true
+                }
+                return false
+            }
+            let canHandleMedia = LockScreenPanelController.shared.isPresented || NotchPanelController.shared.shouldHandleSpaceForMedia()
+            guard isKeyDown, canHandleMedia else { return false }
+
+            switch keyCode {
+            case 16: // F8 Play/Pause
+                triggerSpacePlayPauseDebounced()
+            case 18, 20: // F7 Previous track
+                triggerTrackStepDebounced(next: false)
+            case 17, 19: // F9 Next track
+                triggerTrackStepDebounced(next: true)
+            default:
+                return false
+            }
+            lastInterceptedMediaKey = keyCode
+            return true
+        }
+
+        // 2. Hardware Volume (F10/F11/F12) & Brightness (F1/F2) keys -> swallow to hide macOS native HUD!
         guard AppSettings.shared.enableNotchHUD,
               AppSettings.shared.replaceSystemHUD else {
             return false
@@ -411,12 +503,6 @@ final class SystemHUDMonitor {
         if NotchPanelController.shared.vm.isHiddenForFullscreen && !LockScreenPanelController.shared.isVisible {
             return false
         }
-
-        let keyCode = Int32((data1 & 0xFFFF0000) >> 16)
-        let keyFlags = data1 & 0x0000FFFF
-        let keyState = (keyFlags & 0xFF00) >> 8
-        let isKeyDown = (keyState == 0x0A)
-        let isKeyUp = (keyState == 0x0B)
 
         // Only intercept Volume Up (0), Volume Down (1), Mute (7), Brightness Up (2), Brightness Down (3)
         guard keyCode == 0 || keyCode == 1 || keyCode == 7 || keyCode == 2 || keyCode == 3 else {
