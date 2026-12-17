@@ -2,33 +2,21 @@ import AppKit
 import CoreText
 import SwiftUI
 
-// MARK: - Pre-Rasterized Retina CoreText Lyric Row Layer (Drawn ONCE -> Zero Re-Rasterization Jitter!)
+// MARK: - Pre-Rasterized Retina CoreText Bitmap Layer (Drawn ONCE -> Zero Re-Rasterization Jitter!)
 
-private final class LyricRowLayer: CALayer {
-    private var attributedText: NSAttributedString
-    private var cachedFramesetter: CTFramesetter?
+private final class LyricTextBitmapLayer: CALayer {
+    private let framesetter: CTFramesetter
 
-    init(text: String, font: NSFont, scale: CGFloat) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .left
-        paragraph.lineBreakMode = .byWordWrapping
-        paragraph.lineHeightMultiple = 1.12
-
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white,
-            .paragraphStyle: paragraph
-        ]
-        self.attributedText = NSAttributedString(string: text, attributes: attrs)
-        self.cachedFramesetter = CTFramesetterCreateWithAttributedString(self.attributedText as CFAttributedString)
+    init(framesetter: CTFramesetter, scale: CGFloat) {
+        self.framesetter = framesetter
         super.init()
-
         contentsScale = scale
-        isGeometryFlipped = false // Native bottom-up CoreText coordinates -> razor-sharp upright text!
+        isGeometryFlipped = false
         needsDisplayOnBoundsChange = true
         actions = [
             "position": NSNull(),
             "bounds": NSNull(),
+            "frame": NSNull(),
             "opacity": NSNull(),
             "transform": NSNull(),
             "contents": NSNull()
@@ -38,24 +26,9 @@ private final class LyricRowLayer: CALayer {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func measureHeight(forWidth width: CGFloat) -> CGFloat {
-        guard width > 10, let framesetter = cachedFramesetter else { return 20 }
-        let constraint = CGSize(width: width, height: .greatestFiniteMagnitude)
-        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
-            framesetter,
-            CFRange(location: 0, length: 0),
-            nil,
-            constraint,
-            nil
-        )
-        return ceil(suggested.height) + 2
-    }
-
     override func draw(in ctx: CGContext) {
-        guard let framesetter = cachedFramesetter, bounds.width > 4, bounds.height > 4 else { return }
+        guard bounds.width > 4, bounds.height > 4 else { return }
         ctx.saveGState()
-        // Parent `contentLayer` is geometry-flipped (top-down), so CoreAnimation delivers a flipped CTM.
-        // Flip back to native bottom-up CoreText coordinates whenever `contentsAreFlipped()` is true!
         if contentsAreFlipped() {
             ctx.translateBy(x: 0, y: bounds.height)
             ctx.scaleBy(x: 1.0, y: -1.0)
@@ -75,15 +48,273 @@ private final class LyricRowLayer: CALayer {
     }
 }
 
-// MARK: - 100% Native 120fps CADisplayLink + CALayer Lyrics View (Spotify / Apple Music Grade!)
+// MARK: - Per-Row Word-by-Word Apple Music Sing Container Layer (Pure 120fps GPU Gradient Mask!)
 
-/// Pure native AppKit/CoreAnimation lyrics engine:
-/// - Renders each lyric line ONCE into a Retina `@2x` `LyricRowLayer` -> ZERO CoreText re-rasterization or neighbor jitter!
-/// - Scrolls ONE single `contentLayer.position.y` via a critically-damped 120fps `CADisplayLink` spring!
-/// - Smoothly eases every row's GPU `opacity` in the exact same `CADisplayLink` frame!
-/// - Supports Spotify-style intro positioning (Line 0 rests at optical center before vocals start, then lights up & rises!)
-/// - Polls live `media.state.interpolatedPosition` internally with ZERO SwiftUI re-renders!
-/// - Auto-pauses `CADisplayLink` & timer when settled or inactive -> 0.0% idle CPU!
+private struct VisualLineWordSpan {
+    let x0: CGFloat
+    let x1: CGFloat
+    let startTime: Double
+    let endTime: Double
+}
+
+private final class LyricRowLayer: CALayer {
+    let lyricLine: LyricLine
+    private let fontSize: CGFloat
+    private let framesetter: CTFramesetter
+    private let baseTextLayer: LyricTextBitmapLayer
+    private let litTextLayer: LyricTextBitmapLayer
+    private let maskContainerLayer = CALayer()
+
+    private var stripLayers: [CAGradientLayer] = []
+    private var spansByVisualLine: [[VisualLineWordSpan]] = []
+    private var hasWordSpans: Bool = false
+    private var lastAppliedLitWidth: CGFloat = 0
+
+    var curBaseOpacity: Float = 0.50
+    var targetBaseOpacity: Float = 0.50
+    var curLitOpacity: Float = 0.0
+    var targetLitOpacity: Float = 0.0
+
+    init(line: LyricLine, font: NSFont, fontSize: CGFloat, scale: CGFloat) {
+        self.lyricLine = line
+        self.fontSize = fontSize
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineHeightMultiple = 1.14
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: paragraph
+        ]
+        let attrStr = NSAttributedString(string: line.text, attributes: attrs)
+        let fs = CTFramesetterCreateWithAttributedString(attrStr as CFAttributedString)
+        self.framesetter = fs
+        self.baseTextLayer = LyricTextBitmapLayer(framesetter: fs, scale: scale)
+        self.litTextLayer = LyricTextBitmapLayer(framesetter: fs, scale: scale)
+        super.init()
+
+        contentsScale = scale
+        actions = [
+            "position": NSNull(),
+            "bounds": NSNull(),
+            "frame": NSNull(),
+            "opacity": NSNull(),
+            "transform": NSNull()
+        ]
+        maskContainerLayer.actions = actions
+
+        baseTextLayer.opacity = curBaseOpacity
+        litTextLayer.opacity = 0.0
+        litTextLayer.mask = maskContainerLayer
+
+        addSublayer(baseTextLayer)
+        addSublayer(litTextLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    var supportsWordSweep: Bool { hasWordSpans }
+
+    func updateScale(_ scale: CGFloat) {
+        contentsScale = scale
+        baseTextLayer.contentsScale = scale
+        litTextLayer.contentsScale = scale
+        baseTextLayer.setNeedsDisplay()
+        litTextLayer.setNeedsDisplay()
+    }
+
+    func measureHeight(forWidth width: CGFloat) -> CGFloat {
+        guard width > 10 else { return 20 }
+        let constraint = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter,
+            CFRange(location: 0, length: 0),
+            nil,
+            constraint,
+            nil
+        )
+        return ceil(suggested.height) + 4
+    }
+
+    /// Computes exact CoreText visual-line bands and per-word horizontal `[x0, x1]` coordinates ONCE per layout!
+    func layoutTextAndWordMasks(for rect: CGRect) {
+        self.frame = rect
+        let localBounds = CGRect(origin: .zero, size: rect.size)
+        baseTextLayer.frame = localBounds
+        litTextLayer.frame = localBounds
+        maskContainerLayer.frame = localBounds
+        baseTextLayer.setNeedsDisplay()
+        litTextLayer.setNeedsDisplay()
+
+        // Rebuild per-visual-line gradient mask strips
+        for s in stripLayers { s.removeFromSuperlayer() }
+        stripLayers.removeAll(keepingCapacity: true)
+        spansByVisualLine.removeAll(keepingCapacity: true)
+        hasWordSpans = false
+        lastAppliedLitWidth = rect.width
+
+        guard !lyricLine.words.isEmpty, rect.width > 12, rect.height > 8 else { return }
+
+        let ctPath = CGPath(rect: localBounds, transform: nil)
+        let ctFrame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), ctPath, nil)
+        guard let cfLines = CTFrameGetLines(ctFrame) as? [CTLine], !cfLines.isEmpty else { return }
+
+        var origins = [CGPoint](repeating: .zero, count: cfLines.count)
+        CTFrameGetLineOrigins(ctFrame, CFRange(location: 0, length: 0), &origins)
+
+        // Compute top-down vertical bands partitioned at midpoints between lines
+        // so Vietnamese double diacritics (ệ, ộ, ứ...) are NEVER clipped!
+        var rawTops: [CGFloat] = []
+        var rawBottoms: [CGFloat] = []
+        rawTops.reserveCapacity(cfLines.count)
+        rawBottoms.reserveCapacity(cfLines.count)
+
+        for i in cfLines.indices {
+            var asc: CGFloat = 0
+            var desc: CGFloat = 0
+            var lead: CGFloat = 0
+            CTLineGetTypographicBounds(cfLines[i], &asc, &desc, &lead)
+            let topDownTop = rect.height - (origins[i].y + asc)
+            let topDownBottom = rect.height - (origins[i].y - desc)
+            rawTops.append(topDownTop)
+            rawBottoms.append(topDownBottom)
+        }
+
+        let noAnim: [String: CAAction] = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "locations": NSNull(),
+            "opacity": NSNull(),
+            "colors": NSNull()
+        ]
+
+        for i in cfLines.indices {
+            let ctLine = cfLines[i]
+            let origin = origins[i]
+            let lineRange = CTLineGetStringRange(ctLine)
+            let lineStart = lineRange.location
+            let lineEnd = lineRange.location + lineRange.length
+
+            let bandTop: CGFloat = (i == 0) ? 0 : (rawBottoms[i - 1] + rawTops[i]) * 0.5
+            let bandBottom: CGFloat = (i == cfLines.count - 1) ? rect.height : (rawBottoms[i] + rawTops[i + 1]) * 0.5
+            let bandH = max(1, bandBottom - bandTop)
+
+            let strip = CAGradientLayer()
+            strip.actions = noAnim
+            strip.frame = CGRect(x: 0, y: bandTop, width: rect.width, height: bandH)
+            strip.colors = [NSColor.black.cgColor, NSColor.clear.cgColor]
+            strip.startPoint = CGPoint(x: 0.0, y: 0.5)
+            strip.endPoint = CGPoint(x: 1.0, y: 0.5)
+            strip.locations = [0.0, 0.0]
+            strip.opacity = 0.0
+            maskContainerLayer.addSublayer(strip)
+            stripLayers.append(strip)
+
+            var lineSpans: [VisualLineWordSpan] = []
+            for w in lyricLine.words {
+                let wStart = w.rangeLocation
+                let wEnd = w.rangeLocation + w.rangeLength
+                let overlapStart = max(lineStart, wStart)
+                let overlapEnd = min(lineEnd, wEnd)
+                guard overlapEnd > overlapStart else { continue }
+
+                let x0 = origin.x + CTLineGetOffsetForStringIndex(ctLine, overlapStart, nil)
+                let x1 = origin.x + CTLineGetOffsetForStringIndex(ctLine, overlapEnd, nil)
+                guard x1 > x0 else { continue }
+
+                // If a single word wraps across two lines, proportionally split its time slice
+                let totalLen = max(1, w.rangeLength)
+                let frac0 = Double(overlapStart - wStart) / Double(totalLen)
+                let frac1 = Double(overlapEnd - wStart) / Double(totalLen)
+                let dur = max(0.05, w.endTime - w.startTime)
+                let t0 = w.startTime + dur * frac0
+                let t1 = w.startTime + dur * frac1
+
+                lineSpans.append(VisualLineWordSpan(x0: x0, x1: x1, startTime: t0, endTime: t1))
+            }
+
+            if !lineSpans.isEmpty {
+                hasWordSpans = true
+            }
+            spansByVisualLine.append(lineSpans)
+        }
+    }
+
+    /// Updates ONLY GPU `CAGradientLayer.locations` at 120fps for silky Apple Music Sing word-by-word glow!
+    func applyWordSweep(at songTime: Double) {
+        guard hasWordSpans, lastAppliedLitWidth > 4 else { return }
+        let w = lastAppliedLitWidth
+        let feather = max(10.0, min(22.0, fontSize * 0.90))
+
+        for lineIdx in stripLayers.indices {
+            let strip = stripLayers[lineIdx]
+            let spans = spansByVisualLine[lineIdx]
+            guard !spans.isEmpty else {
+                strip.opacity = 0.0
+                continue
+            }
+
+            let firstStart = spans.first!.startTime
+            let lastEnd = spans.last!.endTime
+
+            if songTime <= firstStart {
+                strip.opacity = 0.0
+                continue
+            }
+
+            if songTime >= lastEnd {
+                strip.opacity = 1.0
+                strip.locations = [1.0, 1.0]
+                continue
+            }
+
+            // Compute smooth horizontal wavefront `litX` across the words on this visual line
+            var litX: CGFloat = spans.first!.x0 - feather * 0.45
+            for (spanIdx, span) in spans.enumerated() {
+                if songTime >= span.endTime {
+                    litX = max(litX, span.x1)
+                } else if songTime >= span.startTime {
+                    let rawU = max(0.0, min(1.0, (songTime - span.startTime) / max(0.04, span.endTime - span.startTime)))
+                    // Organic Apple Music Sing pacing curve (linear + gentle smoothstep)
+                    let smoothU = rawU * 0.72 + (rawU * rawU * (3.0 - 2.0 * rawU)) * 0.28
+                    let startX = (spanIdx == 0) ? (span.x0 - feather * 0.45) : span.x0
+                    let wordX = startX + (span.x1 - startX) * CGFloat(smoothU)
+                    litX = max(litX, wordX)
+                    break
+                } else {
+                    break
+                }
+            }
+
+            // Place solid-white boundary right at `litX` so every character reaches 100% crisp white
+            // smoothly by `span.endTime` with zero snap, while leading edge feathers softly over `feather` px!
+            let p0 = max(0.0, min(1.0, Double(litX / w)))
+            let p1 = max(p0, min(1.0, Double((litX + feather) / w)))
+            strip.opacity = 1.0
+            strip.locations = [NSNumber(value: p0), NSNumber(value: p1)]
+        }
+    }
+
+    func setAllStripsFullLit() {
+        for strip in stripLayers {
+            strip.opacity = 1.0
+            strip.locations = [1.0, 1.0]
+        }
+    }
+
+    func applyOpacities() {
+        baseTextLayer.opacity = curBaseOpacity
+        litTextLayer.opacity = curLitOpacity
+    }
+}
+
+// MARK: - 100% Native 120fps CADisplayLink + CALayer Word-by-Word Lyrics View
+
 struct SmoothLyricsView: NSViewRepresentable {
     var media: MediaMonitor
     var lyrics: LyricsService
@@ -92,8 +323,6 @@ struct SmoothLyricsView: NSViewRepresentable {
     let lineSpacing: CGFloat
     let horizontalPadding: CGFloat
     let isActive: Bool
-    let isDraggingScrubber: Bool
-    let dragFraction: Double
     let onSeekToSeconds: (Double) -> Void
 
     func makeNSView(context: Context) -> NativeLyricsNSView {
@@ -106,8 +335,6 @@ struct SmoothLyricsView: NSViewRepresentable {
             lineSpacing: lineSpacing,
             horizontalPadding: horizontalPadding,
             isActive: isActive,
-            isDraggingScrubber: isDraggingScrubber,
-            dragFraction: dragFraction,
             onSeekToSeconds: onSeekToSeconds
         )
         return view
@@ -122,8 +349,6 @@ struct SmoothLyricsView: NSViewRepresentable {
             lineSpacing: lineSpacing,
             horizontalPadding: horizontalPadding,
             isActive: isActive,
-            isDraggingScrubber: isDraggingScrubber,
-            dragFraction: dragFraction,
             onSeekToSeconds: onSeekToSeconds
         )
     }
@@ -142,15 +367,11 @@ final class NativeLyricsNSView: NSView {
     private var lineSpacing: CGFloat = 10
     private var horizontalPadding: CGFloat = 4
     private var isActive: Bool = true
-    private var isDraggingScrubber: Bool = false
-    private var dragFraction: Double = 0
     private var onSeekToSeconds: ((Double) -> Void)?
 
     private var rowLayers: [LyricRowLayer] = []
     private var rowMidYs: [CGFloat] = []
     private var rowFrames: [CGRect] = []
-    private var rowCurOpacities: [Float] = []
-    private var rowTargetOpacities: [Float] = []
     private var totalContentHeight: CGFloat = 0
     private var lastLayoutWidth: CGFloat = 0
 
@@ -166,7 +387,7 @@ final class NativeLyricsNSView: NSView {
 
     private var displayLink: CADisplayLink?
     private var lastFrameTime: CFTimeInterval = 0
-    private var syncTimer: Timer?
+    private var idleWatchTimer: Timer?
 
     override var isFlipped: Bool { true }
 
@@ -177,21 +398,12 @@ final class NativeLyricsNSView: NSView {
         layer?.masksToBounds = true
 
         // Note: `NativeLyricsNSView.isFlipped == true` already flips `self.layer` once (top-down).
-        // Keep child container layers at default `isGeometryFlipped = false` so coordinates stay cleanly top-down!
         viewportLayer.masksToBounds = true
-        viewportLayer.actions = [
-            "bounds": NSNull(),
-            "position": NSNull(),
-            "frame": NSNull()
-        ]
+        viewportLayer.actions = ["bounds": NSNull(), "position": NSNull(), "frame": NSNull()]
         layer?.addSublayer(viewportLayer)
 
         contentLayer.anchorPoint = CGPoint(x: 0, y: 0)
-        contentLayer.actions = [
-            "bounds": NSNull(),
-            "position": NSNull(),
-            "frame": NSNull()
-        ]
+        contentLayer.actions = ["bounds": NSNull(), "position": NSNull(), "frame": NSNull()]
         viewportLayer.addSublayer(contentLayer)
 
         // Smooth Apple Music / Spotify top & bottom feather mask
@@ -204,11 +416,7 @@ final class NativeLyricsNSView: NSView {
         fadeMaskLayer.locations = [0.0, 0.13, 0.87, 1.0]
         fadeMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         fadeMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        fadeMaskLayer.actions = [
-            "bounds": NSNull(),
-            "position": NSNull(),
-            "frame": NSNull()
-        ]
+        fadeMaskLayer.actions = ["bounds": NSNull(), "position": NSNull(), "frame": NSNull()]
         viewportLayer.mask = fadeMaskLayer
     }
 
@@ -222,10 +430,9 @@ final class NativeLyricsNSView: NSView {
         } else {
             let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
             for r in rowLayers where r.contentsScale != scale {
-                r.contentsScale = scale
-                r.setNeedsDisplay()
+                r.updateScale(scale)
             }
-            updateSyncTimer()
+            updateIdleWatchTimer()
             ensureDisplayLinkRunning()
         }
     }
@@ -240,7 +447,7 @@ final class NativeLyricsNSView: NSView {
 
         if abs(bounds.width - lastLayoutWidth) > 0.5, bounds.width > 16 {
             rebuildRowFrames()
-            updateTargets(snapImmediately: !hasInitializedScroll)
+            refreshActiveLineAndSweep(snapScrollImmediately: !hasInitializedScroll)
         } else if bounds.height > 10 {
             updateTargets(snapImmediately: !hasInitializedScroll)
         }
@@ -254,20 +461,17 @@ final class NativeLyricsNSView: NSView {
         lineSpacing: CGFloat,
         horizontalPadding: CGFloat,
         isActive: Bool,
-        isDraggingScrubber: Bool,
-        dragFraction: Double,
         onSeekToSeconds: @escaping (Double) -> Void
     ) {
         self.media = media
         self.lyrics = lyrics
         self.onSeekToSeconds = onSeekToSeconds
-        self.isDraggingScrubber = isDraggingScrubber
-        self.dragFraction = dragFraction
 
         let contentChanged =
             self.lines.count != lines.count ||
             self.lines.first?.text != lines.first?.text ||
             self.lines.last?.text != lines.last?.text ||
+            self.lines.first?.hasExactWordTiming != lines.first?.hasExactWordTiming ||
             self.fontSize != fontSize ||
             self.lineSpacing != lineSpacing ||
             self.horizontalPadding != horizontalPadding
@@ -288,17 +492,20 @@ final class NativeLyricsNSView: NSView {
             rebuildRowFrames()
         }
 
-        refreshActiveLineFromMedia(snapImmediately: !hasInitializedScroll || isDraggingScrubber)
+        refreshActiveLineAndSweep(snapScrollImmediately: !hasInitializedScroll)
 
         if activeChanged {
-            updateSyncTimer()
+            updateIdleWatchTimer()
             if !isActive {
                 displayLink?.isPaused = true
             } else {
                 ensureDisplayLinkRunning()
             }
         } else {
-            updateSyncTimer()
+            updateIdleWatchTimer()
+            if isActive && (media.state.isPlaying || media.liveScrubFraction != nil) {
+                ensureDisplayLinkRunning()
+            }
         }
     }
 
@@ -358,19 +565,14 @@ final class NativeLyricsNSView: NSView {
             layer.removeFromSuperlayer()
         }
         rowLayers.removeAll(keepingCapacity: true)
-        rowCurOpacities.removeAll(keepingCapacity: true)
-        rowTargetOpacities.removeAll(keepingCapacity: true)
 
         let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
 
         for line in lines {
-            let row = LyricRowLayer(text: line.text, font: font, scale: scale)
-            row.opacity = 0.55
+            let row = LyricRowLayer(line: line, font: font, fontSize: fontSize, scale: scale)
             contentLayer.addSublayer(row)
             rowLayers.append(row)
-            rowCurOpacities.append(0.55)
-            rowTargetOpacities.append(0.55)
         }
     }
 
@@ -386,51 +588,72 @@ final class NativeLyricsNSView: NSView {
         var y: CGFloat = 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (idx, row) in rowLayers.enumerated() {
+        for row in rowLayers {
             let h = row.measureHeight(forWidth: textWidth)
             let frame = CGRect(x: horizontalPadding, y: y, width: textWidth, height: h)
-            row.frame = frame
-            row.setNeedsDisplay()
+            row.layoutTextAndWordMasks(for: frame)
             rowFrames.append(frame)
             rowMidYs.append(frame.midY)
             y += h + lineSpacing
-            _ = idx
         }
         totalContentHeight = max(0, y - lineSpacing)
         contentLayer.bounds = CGRect(x: 0, y: 0, width: width, height: max(bounds.height, totalContentHeight))
         CATransaction.commit()
     }
 
-    // MARK: - Live Millisecond Sync (Zero SwiftUI Overhead)
+    // MARK: - Live Position & Word-by-Word Sweep
 
-    private func updateSyncTimer() {
-        let shouldPoll = isActive && window != nil && !lines.isEmpty
-        if shouldPoll {
-            if syncTimer == nil {
-                syncTimer = Timer.scheduledTimer(withTimeInterval: 0.10, repeats: true) { [weak self] _ in
+    /// Light 0.12s watcher ONLY to wake up `CADisplayLink` when user begins dragging the scrubber while paused
+    /// or resumes playback externally — costs ~0.00% CPU when paused!
+    private func updateIdleWatchTimer() {
+        let shouldWatch = isActive && window != nil && !lines.isEmpty
+        if shouldWatch {
+            if idleWatchTimer == nil {
+                idleWatchTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        self?.refreshActiveLineFromMedia(snapImmediately: false)
+                        guard let self, let media = self.media else { return }
+                        if media.state.isPlaying || media.liveScrubFraction != nil {
+                            if self.displayLink?.isPaused != false {
+                                self.ensureDisplayLinkRunning()
+                            }
+                        } else {
+                            self.refreshActiveLineAndSweep(snapScrollImmediately: false)
+                        }
                     }
                 }
             }
         } else {
-            syncTimer?.invalidate()
-            syncTimer = nil
+            idleWatchTimer?.invalidate()
+            idleWatchTimer = nil
         }
     }
 
-    private func refreshActiveLineFromMedia(snapImmediately: Bool) {
-        guard let media, let lyrics, !lines.isEmpty else { return }
-        let pos: Double
-        if isDraggingScrubber {
-            pos = dragFraction * media.state.duration
-        } else {
-            pos = media.state.interpolatedPosition(at: Date())
+    private func currentSongPosition() -> Double {
+        guard let media else { return 0 }
+        if let scrubFrac = media.liveScrubFraction, media.state.duration > 0 {
+            return scrubFrac * media.state.duration
         }
+        return media.state.interpolatedPosition(at: Date())
+    }
+
+    private func refreshActiveLineAndSweep(snapScrollImmediately: Bool) {
+        guard let media, let lyrics, !lines.isEmpty else { return }
+        let pos = currentSongPosition()
         let nextIdx = lyrics.activeLineIndex(at: pos, duration: media.state.duration)
-        if nextIdx != activeIdx || snapImmediately || !hasInitializedScroll {
+        if nextIdx != activeIdx || snapScrollImmediately || !hasInitializedScroll {
             activeIdx = nextIdx
-            updateTargets(snapImmediately: snapImmediately)
+            updateTargets(snapImmediately: snapScrollImmediately)
+        }
+        // Apply live 120fps word-by-word sweep on the active row (and smoothly finish previous row!)
+        let syncedTime = pos + LyricsService.syncLeadSeconds
+        if let aIdx = activeIdx, rowLayers.indices.contains(aIdx) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rowLayers[aIdx].applyWordSweep(at: syncedTime)
+            if aIdx > 0 {
+                rowLayers[aIdx - 1].setAllStripsFullLit()
+            }
+            CATransaction.commit()
         }
     }
 
@@ -438,17 +661,25 @@ final class NativeLyricsNSView: NSView {
         guard bounds.height > 10, !rowMidYs.isEmpty else { return }
 
         // Spotify-style intro & playback positioning:
-        // - During song intro (`activeIdx == nil`), Line 0 rests cleanly in the vertical MIDDLE (52%)
-        //   with open breathing room above it, softly dimmed — ready to light up and glide upward!
-        // - Once singing starts (`activeIdx == 0, 1, 2...`), the active line brightens to 100% and
-        //   glides smoothly upward to optical center (42%)!
+        // - Intro (`activeIdx == nil`): Line 0 rests cleanly in vertical middle (52%), softly dimmed
+        // - Active singing: active line glides smoothly to 42% optical center!
         let focusIdx = min(rowMidYs.count - 1, max(0, activeIdx ?? 0))
         let focusY = rowMidYs[focusIdx]
         let anchorRatio: CGFloat = (activeIdx == nil) ? 0.52 : 0.42
         targetScrollY = (bounds.height * anchorRatio) - focusY
 
-        for idx in 0..<rowTargetOpacities.count {
-            rowTargetOpacities[idx] = desiredOpacity(for: idx, activeIdx: activeIdx)
+        for idx in rowLayers.indices {
+            let row = rowLayers[idx]
+            let isRowActive = (activeIdx == idx)
+            if isRowActive && row.supportsWordSweep {
+                // Active word-by-word row: unsung words rest at readable 0.36 dim white,
+                // while `litTextLayer` sweeps pure crisp 1.0 white word-by-word on top!
+                row.targetBaseOpacity = 0.36
+                row.targetLitOpacity = 1.0
+            } else {
+                row.targetBaseOpacity = desiredInactiveOpacity(for: idx, activeIdx: activeIdx)
+                row.targetLitOpacity = 0.0
+            }
         }
 
         if snapImmediately {
@@ -458,10 +689,10 @@ final class NativeLyricsNSView: NSView {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             contentLayer.position = CGPoint(x: 0, y: curScrollY)
-            for idx in 0..<rowLayers.count {
-                let op = rowTargetOpacities[idx]
-                rowCurOpacities[idx] = op
-                rowLayers[idx].opacity = op
+            for row in rowLayers {
+                row.curBaseOpacity = row.targetBaseOpacity
+                row.curLitOpacity = row.targetLitOpacity
+                row.applyOpacities()
             }
             CATransaction.commit()
         } else {
@@ -470,31 +701,28 @@ final class NativeLyricsNSView: NSView {
         }
     }
 
-    private func desiredOpacity(for idx: Int, activeIdx: Int?) -> Float {
+    private func desiredInactiveOpacity(for idx: Int, activeIdx: Int?) -> Float {
         guard let active = activeIdx else {
-            // Song intro (Spotify look): all lines softly dimmed (Line 0 waiting to ignite at center)
             if idx == 0 { return 0.58 }
             if idx == 1 { return 0.46 }
             if idx == 2 { return 0.36 }
             return 0.26
         }
-        if idx == active { return 1.0 }
+        if idx == active { return 1.0 } // Plain unsynced fallback
         let dist = abs(idx - active)
         if idx < active {
-            // Already sung lines fade smoothly out above
-            if dist == 1 { return 0.34 }
+            if dist == 1 { return 0.32 }
             if dist == 2 { return 0.22 }
             return 0.14
         } else {
-            // Upcoming lines softly readable below (not too faint)
-            if dist == 1 { return 0.62 }
-            if dist == 2 { return 0.50 }
-            if dist == 3 { return 0.38 }
-            return 0.24
+            if dist == 1 { return 0.56 }
+            if dist == 2 { return 0.44 }
+            if dist == 3 { return 0.34 }
+            return 0.22
         }
     }
 
-    // MARK: - 120fps CADisplayLink Critically-Damped Spring Engine
+    // MARK: - 120fps CADisplayLink Critically-Damped Spring + Word Sweep Engine
 
     private func ensureDisplayLinkRunning() {
         guard isActive, window != nil, !rowLayers.isEmpty else {
@@ -513,8 +741,8 @@ final class NativeLyricsNSView: NSView {
     private func stopLoops() {
         displayLink?.invalidate()
         displayLink = nil
-        syncTimer?.invalidate()
-        syncTimer = nil
+        idleWatchTimer?.invalidate()
+        idleWatchTimer = nil
         recenterWorkItem?.cancel()
         recenterWorkItem = nil
     }
@@ -529,11 +757,20 @@ final class NativeLyricsNSView: NSView {
         }
         lastFrameTime = now
 
-        // Smooth manual trackpad scroll offset
+        // 1. Live active line check + 120fps per-word sweep
+        let pos = currentSongPosition()
+        if let media, let lyrics, !lines.isEmpty {
+            let nextIdx = lyrics.activeLineIndex(at: pos, duration: media.state.duration)
+            if nextIdx != activeIdx {
+                activeIdx = nextIdx
+                updateTargets(snapImmediately: false)
+            }
+        }
+
+        // 2. Smooth manual trackpad scroll + critically-damped harmonic spring
         userScrollOffset += (targetUserScrollOffset - userScrollOffset) * (1.0 - exp(-dt * 18.0))
         let desiredY = targetScrollY + userScrollOffset
 
-        // Critically-damped harmonic spring for silky Apple Music / Spotify vertical glide (2 substeps)
         let stiffness: CGFloat = 155.0
         let damping: CGFloat = 24.5
         let subDt = dt * 0.5
@@ -543,25 +780,47 @@ final class NativeLyricsNSView: NSView {
             curScrollY += velScrollY * subDt
         }
 
-        // Smooth GPU opacity interpolation per row in the EXACT same VSync frame!
-        let opFactor = Float(1.0 - exp(-dt * 11.0))
+        // 3. Smooth GPU opacity interpolation + active word-by-word mask update in ONE VSync transaction!
+        let opFactor = Float(1.0 - exp(-dt * 11.5))
         var maxOpDelta: Float = 0
+        let syncedTime = pos + LyricsService.syncLeadSeconds
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentLayer.position = CGPoint(x: 0, y: curScrollY)
-        for idx in 0..<rowLayers.count {
-            let target = rowTargetOpacities[idx]
-            let cur = rowCurOpacities[idx]
-            let diff = target - cur
-            if abs(diff) > 0.002 {
-                let next = cur + diff * opFactor
-                rowCurOpacities[idx] = next
-                rowLayers[idx].opacity = next
-                maxOpDelta = max(maxOpDelta, abs(target - next))
-            } else if cur != target {
-                rowCurOpacities[idx] = target
-                rowLayers[idx].opacity = target
+
+        for idx in rowLayers.indices {
+            let row = rowLayers[idx]
+            var changed = false
+
+            let baseDiff = row.targetBaseOpacity - row.curBaseOpacity
+            if abs(baseDiff) > 0.002 {
+                row.curBaseOpacity += baseDiff * opFactor
+                maxOpDelta = max(maxOpDelta, abs(row.targetBaseOpacity - row.curBaseOpacity))
+                changed = true
+            } else if row.curBaseOpacity != row.targetBaseOpacity {
+                row.curBaseOpacity = row.targetBaseOpacity
+                changed = true
+            }
+
+            let litDiff = row.targetLitOpacity - row.curLitOpacity
+            if abs(litDiff) > 0.002 {
+                row.curLitOpacity += litDiff * opFactor
+                maxOpDelta = max(maxOpDelta, abs(row.targetLitOpacity - row.curLitOpacity))
+                changed = true
+            } else if row.curLitOpacity != row.targetLitOpacity {
+                row.curLitOpacity = row.targetLitOpacity
+                changed = true
+            }
+
+            if changed {
+                row.applyOpacities()
+            }
+
+            if idx == activeIdx {
+                row.applyWordSweep(at: syncedTime)
+            } else if idx == (activeIdx ?? -1) - 1 && row.curLitOpacity > 0.01 {
+                row.setAllStripsFullLit()
             }
         }
         CATransaction.commit()
@@ -571,7 +830,8 @@ final class NativeLyricsNSView: NSView {
             abs(velScrollY) < 0.25 &&
             abs(userScrollOffset - targetUserScrollOffset) < 0.12
 
-        if scrollSettled && maxOpDelta < 0.003 {
+        let isActivelyMoving = (media?.state.isPlaying == true) || (media?.liveScrubFraction != nil)
+        if !isActivelyMoving && scrollSettled && maxOpDelta < 0.003 {
             curScrollY = desiredY
             velScrollY = 0
             userScrollOffset = targetUserScrollOffset
@@ -584,11 +844,13 @@ final class NativeLyricsNSView: NSView {
     }
 }
 
-// MARK: - Native 120fps Sub-Pixel CADisplayLink Progress Scrubber (Works Even in Non-Key NSPanel!)
+// MARK: - YouTube-Smooth 120fps Sub-Pixel CADisplayLink Progress Scrubber (Zero SwiftUI Re-Renders!)
 
-/// 100% Native AppKit `CALayer` + `CADisplayLink` continuous sub-pixel progress bar & timestamps.
-/// Unlike SwiftUI `TimelineView(.animation)` (which macOS throttles to ~1fps inside non-key `NSPanel`s),
-/// `CADisplayLink` runs locked to 120Hz VSync for silky sub-pixel motion and pauses automatically at 0% idle CPU!
+/// 100% Native AppKit `CALayer` + `CADisplayLink` continuous sub-pixel progress bar:
+/// - ZERO SwiftUI state mutations during drag (writes directly to `@ObservationIgnored media.liveScrubFraction`)
+/// - YouTube-style translucent ghost preview bar following hover cursor
+/// - Silky 120fps track & thumb expansion on hover/drag
+/// - Drives live word-by-word lyrics scrub directly with zero stutter!
 struct LiveProgressScrubberView: View {
     var media: MediaMonitor
     let fillColor: Color
@@ -597,7 +859,6 @@ struct LiveProgressScrubberView: View {
     let barHeightIdle: CGFloat
     let barHeightActive: CGFloat
     var isActive: Bool = true
-    var onDragFractionChanged: ((Bool, Double) -> Void)? = nil
 
     var body: some View {
         NativeProgressScrubberRepresentable(
@@ -612,8 +873,7 @@ struct LiveProgressScrubberView: View {
             duration: media.state.duration,
             position: media.state.position,
             positionAnchorDate: media.state.positionAnchorDate,
-            hasActiveTrack: media.state.hasActiveTrack,
-            onDragFractionChanged: onDragFractionChanged
+            hasActiveTrack: media.state.hasActiveTrack
         )
         .frame(height: 33)
     }
@@ -632,7 +892,6 @@ private struct NativeProgressScrubberRepresentable: NSViewRepresentable {
     let position: Double
     let positionAnchorDate: Date
     let hasActiveTrack: Bool
-    let onDragFractionChanged: ((Bool, Double) -> Void)?
 
     func makeNSView(context: Context) -> NativeProgressScrubberNSView {
         let view = NativeProgressScrubberNSView()
@@ -643,8 +902,7 @@ private struct NativeProgressScrubberRepresentable: NSViewRepresentable {
             timestampOpacity: timestampOpacity,
             barHeightIdle: barHeightIdle,
             barHeightActive: barHeightActive,
-            isActive: isActive,
-            onDragFractionChanged: onDragFractionChanged
+            isActive: isActive
         )
         return view
     }
@@ -657,8 +915,7 @@ private struct NativeProgressScrubberRepresentable: NSViewRepresentable {
             timestampOpacity: timestampOpacity,
             barHeightIdle: barHeightIdle,
             barHeightActive: barHeightActive,
-            isActive: isActive,
-            onDragFractionChanged: onDragFractionChanged
+            isActive: isActive
         )
     }
 }
@@ -666,6 +923,7 @@ private struct NativeProgressScrubberRepresentable: NSViewRepresentable {
 @MainActor
 private final class NativeProgressScrubberNSView: NSView {
     private let trackLayer = CALayer()
+    private let hoverFillLayer = CALayer()
     private let fillLayer = CALayer()
     private let thumbLayer = CALayer()
     private let leftLabel = NSTextField(labelWithString: "0:00")
@@ -678,9 +936,9 @@ private final class NativeProgressScrubberNSView: NSView {
     private var barHeightIdle: CGFloat = 4.0
     private var barHeightActive: CGFloat = 6.5
     private var isActive: Bool = true
-    private var onDragFractionChanged: ((Bool, Double) -> Void)?
 
     private var isHovering: Bool = false
+    private var hoverFraction: Double = 0
     private var isDragging: Bool = false
     private var dragFraction: Double = 0
     private var curHoverMix: CGFloat = 0
@@ -709,8 +967,12 @@ private final class NativeProgressScrubberNSView: NSView {
             "opacity": NSNull()
         ]
         trackLayer.actions = noAnim
+        hoverFillLayer.actions = noAnim
         fillLayer.actions = noAnim
         thumbLayer.actions = noAnim
+
+        hoverFillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        hoverFillLayer.opacity = 0
 
         thumbLayer.backgroundColor = NSColor.white.cgColor
         thumbLayer.shadowColor = NSColor.black.cgColor
@@ -719,6 +981,7 @@ private final class NativeProgressScrubberNSView: NSView {
         thumbLayer.shadowOffset = CGSize(width: 0, height: -1)
 
         layer?.addSublayer(trackLayer)
+        layer?.addSublayer(hoverFillLayer)
         layer?.addSublayer(fillLayer)
         layer?.addSublayer(thumbLayer)
 
@@ -744,7 +1007,7 @@ private final class NativeProgressScrubberNSView: NSView {
         if let ta = trackingArea { removeTrackingArea(ta) }
         let ta = NSTrackingArea(
             rect: CGRect(x: 0, y: 0, width: bounds.width, height: 22),
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -780,8 +1043,7 @@ private final class NativeProgressScrubberNSView: NSView {
         timestampOpacity: Double,
         barHeightIdle: CGFloat,
         barHeightActive: CGFloat,
-        isActive: Bool,
-        onDragFractionChanged: ((Bool, Double) -> Void)?
+        isActive: Bool
     ) {
         self.media = media
         self.fillColor = fillColor
@@ -790,18 +1052,25 @@ private final class NativeProgressScrubberNSView: NSView {
         self.barHeightIdle = barHeightIdle
         self.barHeightActive = barHeightActive
         self.isActive = isActive
-        self.onDragFractionChanged = onDragFractionChanged
 
         ensureLinkState()
         renderNow()
     }
 
-    // MARK: - Mouse Hover & Scrubbing
+    // MARK: - YouTube-Smooth Native Hover & Drag Scrubbing (0% SwiftUI Overhead!)
 
     override func mouseEntered(with event: NSEvent) {
         isHovering = true
+        hoverFraction = fraction(for: event)
         NSCursor.pointingHand.set()
         ensureLinkState()
+        renderNow()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isHovering else { return }
+        hoverFraction = fraction(for: event)
+        renderNow()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -810,17 +1079,19 @@ private final class NativeProgressScrubberNSView: NSView {
             NSCursor.arrow.set()
         }
         ensureLinkState()
+        renderNow()
     }
 
     override func mouseDown(with event: NSEvent) {
         guard let media, media.state.hasActiveTrack, media.state.duration > 0 else { return }
         let localPt = convert(event.locationInWindow, from: nil)
-        guard localPt.y <= 22 else { return }
+        guard localPt.y <= 24 else { return }
 
         isDragging = true
-        media.isScrubbing = true
         dragFraction = fraction(for: event)
-        onDragFractionChanged?(true, dragFraction)
+        hoverFraction = dragFraction
+        media.isScrubbing = true
+        media.liveScrubFraction = dragFraction
         ensureLinkState()
         renderNow()
     }
@@ -828,7 +1099,8 @@ private final class NativeProgressScrubberNSView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard isDragging else { return }
         dragFraction = fraction(for: event)
-        onDragFractionChanged?(true, dragFraction)
+        hoverFraction = dragFraction
+        media?.liveScrubFraction = dragFraction
         renderNow()
     }
 
@@ -836,10 +1108,11 @@ private final class NativeProgressScrubberNSView: NSView {
         guard isDragging else { return }
         let finalFrac = fraction(for: event)
         dragFraction = finalFrac
+        hoverFraction = finalFrac
         isDragging = false
         media?.seek(to: finalFrac)
+        media?.liveScrubFraction = nil
         media?.isScrubbing = false
-        onDragFractionChanged?(false, finalFrac)
         if !isHovering { NSCursor.arrow.set() }
         ensureLinkState()
         renderNow()
@@ -857,7 +1130,7 @@ private final class NativeProgressScrubberNSView: NSView {
         let playing = media?.state.isPlaying == true && (media?.state.duration ?? 0) > 0
         let hoverAnimating = abs(curHoverMix - ((isHovering || isDragging) ? 1 : 0)) > 0.005
         let dragAnimating = abs(curDragMix - (isDragging ? 1 : 0)) > 0.005
-        let shouldTick = isActive && window != nil && (playing || hoverAnimating || dragAnimating)
+        let shouldTick = isActive && window != nil && (playing || isDragging || hoverAnimating || dragAnimating)
 
         if shouldTick {
             if displayLink == nil {
@@ -881,7 +1154,7 @@ private final class NativeProgressScrubberNSView: NSView {
 
         let targetHover: CGFloat = (isHovering || isDragging) ? 1.0 : 0.0
         let targetDrag: CGFloat = isDragging ? 1.0 : 0.0
-        let k = 1.0 - exp(-dt * 16.0)
+        let k = 1.0 - exp(-dt * 18.0)
         curHoverMix += (targetHover - curHoverMix) * k
         curDragMix += (targetDrag - curDragMix) * k
         if abs(curHoverMix - targetHover) < 0.004 { curHoverMix = targetHover }
@@ -890,7 +1163,7 @@ private final class NativeProgressScrubberNSView: NSView {
         renderNow()
 
         let playing = media?.state.isPlaying == true && (media?.state.duration ?? 0) > 0
-        if !playing && curHoverMix == targetHover && curDragMix == targetDrag {
+        if !playing && !isDragging && curHoverMix == targetHover && curDragMix == targetDrag {
             link.isPaused = true
         }
     }
@@ -905,8 +1178,9 @@ private final class NativeProgressScrubberNSView: NSView {
         let w = bounds.width
         let barCenterY: CGFloat = 9.0
         let barH = barHeightIdle + (barHeightActive - barHeightIdle) * curHoverMix
-        let thumbD: CGFloat = 8.0 + 3.0 * curHoverMix + 2.0 * curDragMix
+        let thumbD: CGFloat = 8.0 + 3.0 * curHoverMix + 2.5 * curDragMix
         let fillW = max(0, min(w, w * liveFrac))
+        let hoverW = max(0, min(w, w * CGFloat(hoverFraction)))
         let thumbX = max(thumbD * 0.5, min(w - thumbD * 0.5, fillW))
         let trackAlpha = CGFloat(idleTrackOpacity) + 0.08 * curHoverMix
 
@@ -916,6 +1190,12 @@ private final class NativeProgressScrubberNSView: NSView {
         trackLayer.frame = CGRect(x: 0, y: barCenterY - barH * 0.5, width: w, height: barH)
         trackLayer.cornerRadius = barH * 0.5
         trackLayer.backgroundColor = NSColor.white.withAlphaComponent(trackAlpha).cgColor
+
+        // YouTube-style soft white ghost preview bar up to cursor while hovering
+        let showGhost = (isHovering && !isDragging && state.hasActiveTrack && state.duration > 0)
+        hoverFillLayer.frame = CGRect(x: 0, y: barCenterY - barH * 0.5, width: hoverW, height: barH)
+        hoverFillLayer.cornerRadius = barH * 0.5
+        hoverFillLayer.opacity = showGhost ? Float(curHoverMix) : 0.0
 
         fillLayer.frame = CGRect(x: 0, y: barCenterY - barH * 0.5, width: fillW, height: barH)
         fillLayer.cornerRadius = barH * 0.5

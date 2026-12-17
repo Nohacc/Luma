@@ -48,7 +48,8 @@ final class MediaMonitor {
     var availableSources: [MediaSource] = [.spotify, .appleMusic, .youtubeSafari]
     var safariJSBlocked: Bool = false
     var chromeJSBlocked: Bool = false
-    var isScrubbing: Bool = false
+    @ObservationIgnored var isScrubbing: Bool = false
+    @ObservationIgnored var liveScrubFraction: Double? = nil
 
     private var sourceCache: [MediaSource: CachedSourceSnapshot] = [:]
     private var cachedSpotifyState: MediaState? = nil

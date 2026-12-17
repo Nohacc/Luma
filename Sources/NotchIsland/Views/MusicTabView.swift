@@ -9,8 +9,6 @@ struct MusicTabView: View {
     var isVisible: Bool = true
     var onTapExamCard: () -> Void
 
-    @State private var isDraggingScrubber = false
-    @State private var dragFraction: Double = 0
     @State private var showLyricsCard = false
     @Namespace private var sourceNamespace
 
@@ -32,8 +30,6 @@ struct MusicTabView: View {
                         isSynced: lyrics.isSynced,
                         isLoading: lyrics.isLoading,
                         isActive: isVisible && showLyricsCard,
-                        isDraggingScrubber: isDraggingScrubber,
-                        dragFraction: dragFraction,
                         accentColor: media.artworkAccentColor,
                         onSeekToSeconds: { sec in
                             if media.state.duration > 0 {
@@ -171,7 +167,7 @@ struct MusicTabView: View {
                 }
             }
 
-            // True 60fps continuous sub-pixel Scrubber + live Timestamps (zero 1s jumping!)
+            // True 120fps YouTube-smooth continuous sub-pixel Scrubber (ZERO SwiftUI re-renders during drag!)
             LiveProgressScrubberView(
                 media: media,
                 fillColor: media.state.hasActiveTrack ? media.artworkAccentColor : Color.white,
@@ -179,11 +175,7 @@ struct MusicTabView: View {
                 timestampOpacity: 0.46,
                 barHeightIdle: 4.0,
                 barHeightActive: 6.5,
-                isActive: isVisible,
-                onDragFractionChanged: { dragging, frac in
-                    isDraggingScrubber = dragging
-                    dragFraction = frac
-                }
+                isActive: isVisible
             )
 
             // Playback Controls + Cách 1 Lyrics Toggle Button
@@ -605,8 +597,6 @@ private struct CompactLyricsPanel: View {
     let isSynced: Bool
     let isLoading: Bool
     let isActive: Bool
-    let isDraggingScrubber: Bool
-    let dragFraction: Double
     let accentColor: Color
     let onSeekToSeconds: (Double) -> Void
 
@@ -644,8 +634,6 @@ private struct CompactLyricsPanel: View {
                     lineSpacing: 8,
                     horizontalPadding: 2,
                     isActive: isActive,
-                    isDraggingScrubber: isDraggingScrubber,
-                    dragFraction: dragFraction,
                     onSeekToSeconds: onSeekToSeconds
                 )
             }

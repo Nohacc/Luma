@@ -1043,7 +1043,7 @@ final class NotchPanelController {
             let minY = topY - (vm.expandedHeight + 22)
             let inside = abs(mouse.x - centerX) <= halfW && mouse.y >= minY && mouse.y <= topY + 4
 
-            if inside || vm.isPinned || vm.isModalOpen || vm.isDropTargeted || CameraMirrorManager.shared.authState == .requesting || QuickLookPreviewController.shared.isPreviewVisible {
+            if inside || vm.isPinned || vm.isModalOpen || vm.isDropTargeted || MediaMonitor.shared.isScrubbing || CameraMirrorManager.shared.authState == .requesting || QuickLookPreviewController.shared.isPreviewVisible {
                 exitHoverStart = nil
             } else {
                 if exitHoverStart == nil {
@@ -1106,7 +1106,7 @@ final class NotchPanelController {
     func collapse(force: Bool) {
         enterHoverStart = nil
         exitHoverStart = nil
-        if !force && (vm.isPinned || vm.isModalOpen || vm.isDropTargeted || CameraMirrorManager.shared.authState == .requesting || QuickLookPreviewController.shared.isPreviewVisible) { return }
+        if !force && (vm.isPinned || vm.isModalOpen || vm.isDropTargeted || MediaMonitor.shared.isScrubbing || CameraMirrorManager.shared.authState == .requesting || QuickLookPreviewController.shared.isPreviewVisible) { return }
         if vm.isCameraMirrorOpen {
             vm.isCameraMirrorOpen = false
             CameraMirrorManager.shared.stop()

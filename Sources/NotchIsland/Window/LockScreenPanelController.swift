@@ -41,21 +41,21 @@ private final class LockScreenWindow: NSWindow {
                     SystemHUDMonitor.shared.triggerRelativeSeekDebounced(by: 5.0)
                     return
                 case 18, 83: // "1" -> Gọn
-                    if !event.isARepeat {
+                    if !event.isARepeat && MediaMonitor.shared.state.hasActiveTrack {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                             AppSettings.shared.lockScreenStyle = .widget
                         }
                     }
                     return
                 case 19, 84: // "2" -> Lời bài hát
-                    if !event.isARepeat {
+                    if !event.isARepeat && MediaMonitor.shared.state.hasActiveTrack {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                             AppSettings.shared.lockScreenStyle = .lyrics
                         }
                     }
                     return
                 case 20, 85: // "3" -> Bìa nhạc
-                    if !event.isARepeat {
+                    if !event.isARepeat && MediaMonitor.shared.state.hasActiveTrack {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                             AppSettings.shared.lockScreenStyle = .artwork
                         }

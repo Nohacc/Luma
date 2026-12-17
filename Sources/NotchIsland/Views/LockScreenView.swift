@@ -14,9 +14,13 @@ struct LockScreenView: View {
     var onSleepDisplay: () -> Void
 
     @State private var isHoveringControls = false
-    @State private var isDraggingScrubber = false
-    @State private var dragFraction: Double = 0
     @Namespace private var lockTabNS
+
+    /// When no music is active, Lock Screen always stays strictly in Mode 1 (`Gọn`),
+    /// matching macOS's native Lock Screen cleanly until music starts playing!
+    private var effectiveStyle: LockScreenStyle {
+        media.state.hasActiveTrack ? settings.lockScreenStyle : .widget
+    }
 
     init(
         controller: LockScreenPanelController,
@@ -44,7 +48,7 @@ struct LockScreenView: View {
             ZStack {
                 // Isolated Equatable GPU backdrop synced with macOS Lock Screen Aerial/Wallpaper
                 LockScreenBackdropView(
-                    style: settings.lockScreenStyle,
+                    style: effectiveStyle,
                     artworkImage: media.artworkImage,
                     artworkURL: media.state.artworkURL,
                     accentColor: media.artworkAccentColor,
@@ -60,26 +64,26 @@ struct LockScreenView: View {
                 ZStack {
                     widgetLockLayout(
                         screenSize: screenSize,
-                        isActive: controller.isVisible && settings.lockScreenStyle == .widget
+                        isActive: controller.isVisible && effectiveStyle == .widget
                     )
-                    .opacity(settings.lockScreenStyle == .widget ? 1 : 0)
-                    .allowsHitTesting(settings.lockScreenStyle == .widget)
+                    .opacity(effectiveStyle == .widget ? 1 : 0)
+                    .allowsHitTesting(effectiveStyle == .widget)
 
                     lyricsLockLayout(
                         screenSize: screenSize,
-                        isActive: controller.isVisible && settings.lockScreenStyle == .lyrics
+                        isActive: controller.isVisible && effectiveStyle == .lyrics
                     )
-                    .opacity(settings.lockScreenStyle == .lyrics ? 1 : 0)
-                    .allowsHitTesting(settings.lockScreenStyle == .lyrics)
+                    .opacity(effectiveStyle == .lyrics ? 1 : 0)
+                    .allowsHitTesting(effectiveStyle == .lyrics)
 
                     artworkLockLayout(
                         screenSize: screenSize,
-                        isActive: controller.isVisible && settings.lockScreenStyle == .artwork
+                        isActive: controller.isVisible && effectiveStyle == .artwork
                     )
-                    .opacity(settings.lockScreenStyle == .artwork ? 1 : 0)
-                    .allowsHitTesting(settings.lockScreenStyle == .artwork)
+                    .opacity(effectiveStyle == .artwork ? 1 : 0)
+                    .allowsHitTesting(effectiveStyle == .artwork)
                 }
-                .animation(.easeOut(duration: 0.20), value: settings.lockScreenStyle)
+                .animation(.easeOut(duration: 0.20), value: effectiveStyle)
                 .opacity(controller.isPresented ? 1 : 0)
                 .offset(y: controller.isPresented ? 0 : 18)
                 .animation(
@@ -187,7 +191,7 @@ struct LockScreenView: View {
                     }
                 }
 
-                // Right: Native 120fps CALayer Spotify-style synced lyrics (live-scrubs with progress bar!)
+                // Right: Native 120fps CALayer Apple Music Sing word-by-word lyrics!
                 LockScreenLyricsPanel(
                     media: media,
                     lyrics: lyrics,
@@ -197,8 +201,6 @@ struct LockScreenView: View {
                     isSynced: lyrics.isSynced,
                     isLoading: lyrics.isLoading,
                     isActive: isActive,
-                    isDraggingScrubber: isDraggingScrubber,
-                    dragFraction: dragFraction,
                     onSeekToSeconds: { sec in
                         if media.state.duration > 0 {
                             media.seek(to: sec / media.state.duration)
@@ -365,11 +367,7 @@ struct LockScreenView: View {
                 timestampOpacity: 0.68,
                 barHeightIdle: 4.2,
                 barHeightActive: 6.5,
-                isActive: isActive,
-                onDragFractionChanged: { dragging, frac in
-                    isDraggingScrubber = dragging
-                    dragFraction = frac
-                }
+                isActive: isActive
             )
 
             HStack(spacing: 28) {
@@ -452,38 +450,43 @@ struct LockScreenView: View {
 
     private var bottomControlDock: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(LockScreenStyle.allCases) { style in
-                    let active = (settings.lockScreenStyle == style)
-                    Button {
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                            settings.lockScreenStyle = style
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: style.icon)
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(style.rawValue)
-                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                        }
-                        .foregroundStyle(active ? .black : .white.opacity(0.88))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6.5)
-                        .background {
-                            if active {
-                                Capsule()
-                                    .fill(Color.white)
-                                    .matchedGeometryEffect(id: "lockTabPill", in: lockTabNS)
+            // Only show the 3-mode music switcher when a track is active;
+            // when no music is playing, keep the clean native macOS Lock Screen look (Mode 1 only)!
+            if media.state.hasActiveTrack {
+                HStack(spacing: 4) {
+                    ForEach(LockScreenStyle.allCases) { style in
+                        let active = (effectiveStyle == style)
+                        Button {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                settings.lockScreenStyle = style
                             }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: style.icon)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(style.rawValue)
+                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                            }
+                            .foregroundStyle(active ? .black : .white.opacity(0.88))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6.5)
+                            .background {
+                                if active {
+                                    Capsule()
+                                        .fill(Color.white)
+                                        .matchedGeometryEffect(id: "lockTabPill", in: lockTabNS)
+                                }
+                            }
+                            .contentShape(Capsule())
                         }
-                        .contentShape(Capsule())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(4)
+                .background(TahoeLiquidGlassSurface(cornerRadius: 999).equatable())
+                .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 0.7))
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
-            .padding(4)
-            .background(TahoeLiquidGlassSurface(cornerRadius: 999).equatable())
-            .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 0.7))
 
             Button(action: onUnlock) {
                 Label("Mở khóa (Esc)", systemImage: "lock.open.fill")
@@ -830,8 +833,6 @@ private struct LockScreenLyricsPanel: View {
     let isSynced: Bool
     let isLoading: Bool
     let isActive: Bool
-    let isDraggingScrubber: Bool
-    let dragFraction: Double
     let onSeekToSeconds: (Double) -> Void
 
     var body: some View {
@@ -877,8 +878,6 @@ private struct LockScreenLyricsPanel: View {
                     lineSpacing: 18,
                     horizontalPadding: 8,
                     isActive: isActive,
-                    isDraggingScrubber: isDraggingScrubber,
-                    dragFraction: dragFraction,
                     onSeekToSeconds: onSeekToSeconds
                 )
             }

@@ -388,21 +388,21 @@ final class SystemHUDMonitor {
                 triggerRelativeSeekDebounced(by: 5.0)
                 return true
             case 18, 83:
-                if !isRepeat {
+                if !isRepeat && MediaMonitor.shared.state.hasActiveTrack {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         AppSettings.shared.lockScreenStyle = .widget
                     }
                 }
                 return true
             case 19, 84:
-                if !isRepeat {
+                if !isRepeat && MediaMonitor.shared.state.hasActiveTrack {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         AppSettings.shared.lockScreenStyle = .lyrics
                     }
                 }
                 return true
             case 20, 85:
-                if !isRepeat {
+                if !isRepeat && MediaMonitor.shared.state.hasActiveTrack {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         AppSettings.shared.lockScreenStyle = .artwork
                     }
