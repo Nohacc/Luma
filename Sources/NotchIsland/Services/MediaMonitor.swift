@@ -181,6 +181,10 @@ final class MediaMonitor {
             next.artworkURL = existingArt
         } else if let trackID, let cachedArt = spotifyTrackArtworkCache[trackID] {
             next.artworkURL = cachedArt
+        } else if trackChanged {
+            // NEVER carry over the previous track's artworkURL onto a brand-new track!
+            next.artworkURL = nil
+            lastArtworkTrackKey = nil
         }
 
         cachedSpotifyState = next
@@ -216,22 +220,24 @@ final class MediaMonitor {
             }
         }
 
-        // Fetch Spotify artwork via public oEmbed ONLY when track changed or no artwork yet
-        // (avoids swapping between 300px oEmbed URL and 640px AppleScript URL on Play/Pause!)
+        // Apply cached artwork immediately (0ms) or fetch AppleScript CDN URL + oEmbed IN PARALLEL!
+        if let cachedArt = next.artworkURL, !cachedArt.isEmpty {
+            Task { await loadArtworkIfNeeded(urlString: cachedArt) }
+        }
         let needsArtworkFetch = trackChanged || self.artworkImage == nil || next.artworkURL == nil
-        Task {
-            if needsArtworkFetch, let trackID {
-                await resolveSpotifyArtworkViaOEmbed(trackID: trackID)
-            }
-            if trackChanged {
-                await refreshSpotifyMetadataOnly()
-            }
+        if trackChanged {
+            // Fast local AppleScript fetch (~40ms) gets direct CDN artwork URL + exact duration immediately!
+            Task { await refreshSpotifyMetadataOnly() }
+        }
+        if needsArtworkFetch, let trackID, spotifyTrackArtworkCache[trackID] == nil {
+            Task { await resolveSpotifyArtworkViaOEmbed(trackID: trackID) }
         }
     }
 
     private func resolveSpotifyArtworkViaOEmbed(trackID: String) async {
+        let expectedTitle = self.state.title
         if let cached = spotifyTrackArtworkCache[trackID] {
-            if self.state.source == .spotify {
+            if self.state.source == .spotify && self.state.title == expectedTitle {
                 self.state.artworkURL = cached
                 await loadArtworkIfNeeded(urlString: cached)
             }
@@ -246,8 +252,10 @@ final class MediaMonitor {
             if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                let thumb = json["thumbnail_url"] as? String, !thumb.isEmpty {
                 spotifyTrackArtworkCache[trackID] = thumb
-                cachedSpotifyState?.artworkURL = thumb
-                if self.state.source == .spotify {
+                if cachedSpotifyState?.title == expectedTitle {
+                    cachedSpotifyState?.artworkURL = thumb
+                }
+                if self.state.source == .spotify && self.state.title == expectedTitle {
                     self.state.artworkURL = thumb
                     await loadArtworkIfNeeded(urlString: thumb)
                 }
@@ -271,12 +279,20 @@ final class MediaMonitor {
     private func refreshSpotifyMetadataOnly() async {
         if let fetched = await Self.fetchSpotifyState() {
             var merged = fetched
-            if merged.artworkURL == nil, let cachedArt = cachedSpotifyState?.artworkURL {
+            if merged.artworkURL == nil,
+               let cached = cachedSpotifyState,
+               cached.title == merged.title,
+               let cachedArt = cached.artworkURL {
                 merged.artworkURL = cachedArt
             }
-            let resolvedPos = resolvedPositionRespectingSeekLock(polled: merged.position, source: .spotify)
-            merged.position = resolvedPos.pos
-            merged.positionAnchorDate = resolvedPos.anchor
+            let sameTrack = (merged.source == self.state.source && merged.title == self.state.title)
+            if sameTrack {
+                let resolvedPos = resolvedPositionRespectingSeekLock(polled: merged.position, source: .spotify)
+                merged.position = resolvedPos.pos
+                merged.positionAnchorDate = resolvedPos.anchor
+            } else {
+                merged.positionAnchorDate = Date()
+            }
             if CFAbsoluteTimeGetCurrent() < playStateLockUntil && merged.title == self.state.title {
                 if merged.isPlaying == lockedIsPlaying {
                     playStateLockUntil = 0
@@ -290,6 +306,7 @@ final class MediaMonitor {
                     self.state = merged
                 }
                 await loadArtworkIfNeeded(urlString: merged.artworkURL)
+                updateSourceCache(for: merged, artwork: self.artworkImage, accent: self.artworkAccentColor)
             }
         }
     }
@@ -629,7 +646,7 @@ final class MediaMonitor {
                     _ = await AsyncOSAScript.run(Self.chromeYouTubeControlScript(action: "next"))
                 }
             }
-            try? await Task.sleep(for: .milliseconds(280))
+            try? await Task.sleep(for: .milliseconds(90))
             await refreshAll(force: true)
         }
     }
@@ -657,7 +674,7 @@ final class MediaMonitor {
                     _ = await AsyncOSAScript.run(Self.chromeYouTubeControlScript(action: "prev"))
                 }
             }
-            try? await Task.sleep(for: .milliseconds(280))
+            try? await Task.sleep(for: .milliseconds(90))
             await refreshAll(force: true)
         }
     }
@@ -763,7 +780,10 @@ final class MediaMonitor {
         if spotifyRunning {
             if let fetched = await Self.fetchSpotifyState() {
                 var merged = fetched
-                if merged.artworkURL == nil, let cachedArt = cachedSpotifyState?.artworkURL {
+                if merged.artworkURL == nil,
+                   let cached = cachedSpotifyState,
+                   cached.title == merged.title,
+                   let cachedArt = cached.artworkURL {
                     merged.artworkURL = cachedArt
                 }
                 spotifyState = merged
@@ -888,9 +908,11 @@ final class MediaMonitor {
                 let resolvedPos = resolvedPositionRespectingSeekLock(polled: nextState.position, source: nextState.source)
                 nextState.position = resolvedPos.pos
                 nextState.positionAnchorDate = resolvedPos.anchor
-                // Keep existing artworkURL if valid artwork is already shown for this exact track
-                // (prevents Spotify oEmbed 300px vs AppleScript 640px URL churn triggering SwiftUI diffs!)
-                if self.artworkImage != nil, let existingArt = self.state.artworkURL, !existingArt.isEmpty {
+                // Keep existing artworkURL ONLY if the displayed artwork already belongs to THIS exact track!
+                let nextTrackKey = "\(nextState.source.rawValue)|\(nextState.title)|\(nextState.subtitle)"
+                if self.artworkImage != nil,
+                   self.lastArtworkTrackKey == nextTrackKey,
+                   let existingArt = self.state.artworkURL, !existingArt.isEmpty {
                     nextState.artworkURL = existingArt
                 }
                 if CFAbsoluteTimeGetCurrent() < playStateLockUntil {
@@ -997,17 +1019,21 @@ final class MediaMonitor {
 
         guard urlString != lastArtworkURL else { return }
         lastArtworkURL = urlString
-        lastArtworkTrackKey = currentTrackKey
 
         guard let url = URL(string: urlString) else { return }
         do {
             let (data, _) = try await URLSession.shared.data(from: url)
+            // Verify user didn't skip to a newer track while this cover was downloading!
+            let latestTrackKey = "\(state.source.rawValue)|\(state.title)|\(state.subtitle)"
             if let img = NSImage(data: data) {
                 let accent = Self.extractVibrantColor(from: img)
                 imageCache[urlString] = (img, accent)
-                withAnimation(.easeInOut(duration: 0.20)) {
-                    self.artworkImage = img
-                    self.artworkAccentColor = accent
+                if latestTrackKey == currentTrackKey {
+                    lastArtworkTrackKey = currentTrackKey
+                    withAnimation(.easeInOut(duration: 0.20)) {
+                        self.artworkImage = img
+                        self.artworkAccentColor = accent
+                    }
                 }
             }
         } catch {
