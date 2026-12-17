@@ -926,8 +926,8 @@ private final class NativeProgressScrubberNSView: NSView {
     private let hoverFillLayer = CALayer()
     private let fillLayer = CALayer()
     private let thumbLayer = CALayer()
-    private let leftLabel = NSTextField(labelWithString: "0:00")
-    private let rightLabel = NSTextField(labelWithString: "0:00")
+    private let leftTimeLayer = CATextLayer()
+    private let rightTimeLayer = CATextLayer()
 
     private weak var media: MediaMonitor?
     private var fillColor: NSColor = .white
@@ -941,14 +941,19 @@ private final class NativeProgressScrubberNSView: NSView {
     private var hoverFraction: Double = 0
     private var isDragging: Bool = false
     private var dragFraction: Double = 0
+    private var curVisualFrac: CGFloat = 0
+    private var hasInitVisualFrac: Bool = false
     private var curHoverMix: CGFloat = 0
     private var curDragMix: CGFloat = 0
     private var lastDisplayedSec: Int = -1
     private var lastDisplayedDur: Int = -1
+    private var lastDraggingColorState: Bool? = nil
     private var trackingArea: NSTrackingArea?
 
     private var displayLink: CADisplayLink?
     private var lastFrameTime: CFTimeInterval = 0
+    nonisolated(unsafe) private var globalMouseUpMonitor: Any?
+    nonisolated(unsafe) private var localMouseUpMonitor: Any?
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -964,43 +969,55 @@ private final class NativeProgressScrubberNSView: NSView {
             "frame": NSNull(),
             "cornerRadius": NSNull(),
             "backgroundColor": NSNull(),
-            "opacity": NSNull()
+            "foregroundColor": NSNull(),
+            "opacity": NSNull(),
+            "shadowPath": NSNull(),
+            "string": NSNull()
         ]
         trackLayer.actions = noAnim
         hoverFillLayer.actions = noAnim
         fillLayer.actions = noAnim
         thumbLayer.actions = noAnim
+        leftTimeLayer.actions = noAnim
+        rightTimeLayer.actions = noAnim
 
-        hoverFillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        hoverFillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.26).cgColor
         hoverFillLayer.opacity = 0
 
         thumbLayer.backgroundColor = NSColor.white.cgColor
         thumbLayer.shadowColor = NSColor.black.cgColor
-        thumbLayer.shadowOpacity = 0.42
-        thumbLayer.shadowRadius = 2.5
-        thumbLayer.shadowOffset = CGSize(width: 0, height: -1)
+        thumbLayer.shadowOpacity = 0.38
+        thumbLayer.shadowRadius = 2.0
+        thumbLayer.shadowOffset = CGSize(width: 0, height: -0.8)
+
+        let monoFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
+        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        for tl in [leftTimeLayer, rightTimeLayer] {
+            tl.font = monoFont
+            tl.fontSize = 9.5
+            tl.contentsScale = scale
+            tl.truncationMode = .none
+            tl.isWrapped = false
+            tl.string = "0:00"
+        }
+        leftTimeLayer.alignmentMode = .left
+        rightTimeLayer.alignmentMode = .right
 
         layer?.addSublayer(trackLayer)
         layer?.addSublayer(hoverFillLayer)
         layer?.addSublayer(fillLayer)
         layer?.addSublayer(thumbLayer)
-
-        let monoFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
-        for lbl in [leftLabel, rightLabel] {
-            lbl.font = monoFont
-            lbl.isBezeled = false
-            lbl.drawsBackground = false
-            lbl.isEditable = false
-            lbl.isSelectable = false
-            lbl.lineBreakMode = .byClipping
-            addSubview(lbl)
-        }
-        leftLabel.alignment = .left
-        rightLabel.alignment = .right
+        layer?.addSublayer(leftTimeLayer)
+        layer?.addSublayer(rightTimeLayer)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let m = globalMouseUpMonitor { NSEvent.removeMonitor(m) }
+        if let m = localMouseUpMonitor { NSEvent.removeMonitor(m) }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1018,22 +1035,29 @@ private final class NativeProgressScrubberNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
+            endDragIfNeeded(commitSeek: false)
             displayLink?.invalidate()
             displayLink = nil
         } else {
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            leftTimeLayer.contentsScale = scale
+            rightTimeLayer.contentsScale = scale
             ensureLinkState()
-            renderNow()
+            renderNow(dt: 1.0 / 60.0)
         }
     }
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         let labelY: CGFloat = 20
         let labelH: CGFloat = 13
         let halfW = bounds.width * 0.5
-        leftLabel.frame = CGRect(x: 0, y: labelY, width: halfW, height: labelH)
-        rightLabel.frame = CGRect(x: halfW, y: labelY, width: halfW, height: labelH)
-        renderNow()
+        leftTimeLayer.frame = CGRect(x: 0, y: labelY, width: halfW, height: labelH)
+        rightTimeLayer.frame = CGRect(x: halfW, y: labelY, width: halfW, height: labelH)
+        CATransaction.commit()
+        renderNow(dt: 1.0 / 60.0)
     }
 
     func configure(
@@ -1052,25 +1076,27 @@ private final class NativeProgressScrubberNSView: NSView {
         self.barHeightIdle = barHeightIdle
         self.barHeightActive = barHeightActive
         self.isActive = isActive
+        self.lastDraggingColorState = nil
 
         ensureLinkState()
-        renderNow()
+        renderNow(dt: 1.0 / 60.0)
     }
 
-    // MARK: - YouTube-Smooth Native Hover & Drag Scrubbing (0% SwiftUI Overhead!)
+    // MARK: - YouTube-Smooth 120Hz Direct Mouse Tracking (Zero Event-Throttling in Non-Key NSPanel!)
 
     override func mouseEntered(with event: NSEvent) {
         isHovering = true
-        hoverFraction = fraction(for: event)
+        hoverFraction = fractionFromCurrentCursor()
         NSCursor.pointingHand.set()
         ensureLinkState()
-        renderNow()
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard isHovering else { return }
-        hoverFraction = fraction(for: event)
-        renderNow()
+        guard isHovering, !isDragging else { return }
+        hoverFraction = fractionFromCurrentCursor()
+        if displayLink?.isPaused != false {
+            renderNow(dt: 1.0 / 60.0)
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1079,7 +1105,6 @@ private final class NativeProgressScrubberNSView: NSView {
             NSCursor.arrow.set()
         }
         ensureLinkState()
-        renderNow()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1088,49 +1113,91 @@ private final class NativeProgressScrubberNSView: NSView {
         guard localPt.y <= 24 else { return }
 
         isDragging = true
-        dragFraction = fraction(for: event)
+        dragFraction = fractionFromCurrentCursor()
         hoverFraction = dragFraction
+        curVisualFrac = CGFloat(dragFraction)
+        hasInitVisualFrac = true
         media.isScrubbing = true
         media.liveScrubFraction = dragFraction
+
+        installMouseUpMonitors()
         ensureLinkState()
-        renderNow()
+        renderNow(dt: 1.0 / 120.0)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        // Also update immediately on mouseDragged in addition to 120Hz CADisplayLink sampling!
         guard isDragging else { return }
-        dragFraction = fraction(for: event)
+        dragFraction = fractionFromCurrentCursor()
         hoverFraction = dragFraction
+        curVisualFrac = CGFloat(dragFraction)
         media?.liveScrubFraction = dragFraction
-        renderNow()
     }
 
     override func mouseUp(with event: NSEvent) {
+        endDragIfNeeded(commitSeek: true)
+    }
+
+    private func installMouseUpMonitors() {
+        removeMouseUpMonitors()
+        globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.endDragIfNeeded(commitSeek: true)
+            }
+        }
+        localMouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.endDragIfNeeded(commitSeek: true)
+            }
+            return event
+        }
+    }
+
+    private func removeMouseUpMonitors() {
+        if let m = globalMouseUpMonitor {
+            NSEvent.removeMonitor(m)
+            globalMouseUpMonitor = nil
+        }
+        if let m = localMouseUpMonitor {
+            NSEvent.removeMonitor(m)
+            localMouseUpMonitor = nil
+        }
+    }
+
+    private func endDragIfNeeded(commitSeek: Bool) {
         guard isDragging else { return }
-        let finalFrac = fraction(for: event)
+        removeMouseUpMonitors()
+        let finalFrac = fractionFromCurrentCursor()
         dragFraction = finalFrac
         hoverFraction = finalFrac
+        curVisualFrac = CGFloat(finalFrac)
         isDragging = false
-        media?.seek(to: finalFrac)
+
+        if commitSeek {
+            media?.seek(to: finalFrac)
+        }
         media?.liveScrubFraction = nil
         media?.isScrubbing = false
         if !isHovering { NSCursor.arrow.set() }
         ensureLinkState()
-        renderNow()
+        renderNow(dt: 1.0 / 60.0)
     }
 
-    private func fraction(for event: NSEvent) -> Double {
-        let local = convert(event.locationInWindow, from: nil)
-        guard bounds.width > 1 else { return 0 }
-        return max(0, min(1, Double(local.x / bounds.width)))
+    /// Reads exact live screen cursor position directly -> immune to non-key NSPanel `mouseDragged` throttling!
+    private func fractionFromCurrentCursor() -> Double {
+        guard let win = window, bounds.width > 1 else { return dragFraction }
+        let winPt = win.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let local = convert(winPt, from: nil)
+        return max(0.0, min(1.0, Double(local.x / bounds.width)))
     }
 
-    // MARK: - 120fps VSync CADisplayLink
+    // MARK: - 120fps Hardware VSync CADisplayLink
 
     private func ensureLinkState() {
         let playing = media?.state.isPlaying == true && (media?.state.duration ?? 0) > 0
         let hoverAnimating = abs(curHoverMix - ((isHovering || isDragging) ? 1 : 0)) > 0.005
         let dragAnimating = abs(curDragMix - (isDragging ? 1 : 0)) > 0.005
-        let shouldTick = isActive && window != nil && (playing || isDragging || hoverAnimating || dragAnimating)
+        let shouldTick = isActive && window != nil && (playing || isDragging || isHovering || hoverAnimating || dragAnimating)
 
         if shouldTick {
             if displayLink == nil {
@@ -1148,38 +1215,66 @@ private final class NativeProgressScrubberNSView: NSView {
     @objc private func step(_ link: CADisplayLink) {
         let now = link.timestamp
         let dt: CGFloat = (lastFrameTime == 0)
-            ? (1.0 / 60.0)
+            ? (1.0 / 120.0)
             : CGFloat(min(1.0 / 30.0, max(1.0 / 240.0, now - lastFrameTime)))
         lastFrameTime = now
 
+        // While dragging: sample hardware mouse location on EVERY 120Hz VSync tick for true YouTube-butter tracking!
+        if isDragging {
+            if (NSEvent.pressedMouseButtons & 1) == 0 {
+                endDragIfNeeded(commitSeek: true)
+                return
+            }
+            let frac = fractionFromCurrentCursor()
+            dragFraction = frac
+            hoverFraction = frac
+            curVisualFrac = CGFloat(frac)
+            media?.liveScrubFraction = frac
+        } else if isHovering {
+            hoverFraction = fractionFromCurrentCursor()
+        }
+
         let targetHover: CGFloat = (isHovering || isDragging) ? 1.0 : 0.0
         let targetDrag: CGFloat = isDragging ? 1.0 : 0.0
-        let k = 1.0 - exp(-dt * 18.0)
+        let k = 1.0 - exp(-dt * 20.0)
         curHoverMix += (targetHover - curHoverMix) * k
         curDragMix += (targetDrag - curDragMix) * k
         if abs(curHoverMix - targetHover) < 0.004 { curHoverMix = targetHover }
         if abs(curDragMix - targetDrag) < 0.004 { curDragMix = targetDrag }
 
-        renderNow()
+        renderNow(dt: dt)
 
         let playing = media?.state.isPlaying == true && (media?.state.duration ?? 0) > 0
-        if !playing && !isDragging && curHoverMix == targetHover && curDragMix == targetDrag {
+        if !playing && !isDragging && !isHovering && curHoverMix == targetHover && curDragMix == targetDrag {
             link.isPaused = true
         }
     }
 
-    private func renderNow() {
+    private func renderNow(dt: CGFloat) {
         guard bounds.width > 4 else { return }
         let state = media?.state ?? MediaState()
         let nowDate = Date()
-        let livePos = isDragging ? (dragFraction * state.duration) : state.interpolatedPosition(at: nowDate)
-        let liveFrac = CGFloat(isDragging ? dragFraction : state.interpolatedProgress(at: nowDate))
+        let targetPos = isDragging ? (dragFraction * state.duration) : state.interpolatedPosition(at: nowDate)
+        let targetFrac = CGFloat(isDragging ? dragFraction : state.interpolatedProgress(at: nowDate))
+
+        if !hasInitVisualFrac || isDragging {
+            curVisualFrac = targetFrac
+            hasInitVisualFrac = true
+        } else {
+            // Smooth micro-glide on ±5s arrow jumps or single clicks; tracks continuous playback 1:1!
+            let diff = targetFrac - curVisualFrac
+            if abs(diff) > 0.003 && abs(diff) < 0.25 {
+                curVisualFrac += diff * (1.0 - exp(-dt * 26.0))
+            } else {
+                curVisualFrac = targetFrac
+            }
+        }
 
         let w = bounds.width
         let barCenterY: CGFloat = 9.0
         let barH = barHeightIdle + (barHeightActive - barHeightIdle) * curHoverMix
         let thumbD: CGFloat = 8.0 + 3.0 * curHoverMix + 2.5 * curDragMix
-        let fillW = max(0, min(w, w * liveFrac))
+        let fillW = max(0, min(w, w * curVisualFrac))
         let hoverW = max(0, min(w, w * CGFloat(hoverFraction)))
         let thumbX = max(thumbD * 0.5, min(w - thumbD * 0.5, fillW))
         let trackAlpha = CGFloat(idleTrackOpacity) + 0.08 * curHoverMix
@@ -1201,26 +1296,31 @@ private final class NativeProgressScrubberNSView: NSView {
         fillLayer.cornerRadius = barH * 0.5
         fillLayer.backgroundColor = fillColor.cgColor
 
-        thumbLayer.bounds = CGRect(x: 0, y: 0, width: thumbD, height: thumbD)
+        let thumbBounds = CGRect(x: 0, y: 0, width: thumbD, height: thumbD)
+        thumbLayer.bounds = thumbBounds
         thumbLayer.position = CGPoint(x: thumbX, y: barCenterY)
         thumbLayer.cornerRadius = thumbD * 0.5
+        thumbLayer.shadowPath = CGPath(ellipseIn: thumbBounds, transform: nil)
 
-        CATransaction.commit()
-
-        // Update timestamp labels ONLY when the whole second changes (1x/sec -> 0% overhead)
-        let secInt = max(0, Int(livePos))
+        // Update CATextLayer timestamps ONLY when whole second changes (zero NSView redraws!)
+        let secInt = max(0, Int(targetPos))
         let durInt = max(0, Int(state.duration))
         if secInt != lastDisplayedSec {
             lastDisplayedSec = secInt
-            leftLabel.stringValue = MediaState.formatTime(Double(secInt))
+            leftTimeLayer.string = MediaState.formatTime(Double(secInt))
         }
         if durInt != lastDisplayedDur {
             lastDisplayedDur = durInt
-            rightLabel.stringValue = MediaState.formatTime(Double(durInt))
+            rightTimeLayer.string = MediaState.formatTime(Double(durInt))
         }
-        leftLabel.textColor = isDragging
-            ? NSColor.white
-            : NSColor.white.withAlphaComponent(CGFloat(timestampOpacity))
-        rightLabel.textColor = NSColor.white.withAlphaComponent(CGFloat(timestampOpacity))
+        if lastDraggingColorState != isDragging {
+            lastDraggingColorState = isDragging
+            leftTimeLayer.foregroundColor = (isDragging
+                ? NSColor.white
+                : NSColor.white.withAlphaComponent(CGFloat(timestampOpacity))).cgColor
+            rightTimeLayer.foregroundColor = NSColor.white.withAlphaComponent(CGFloat(timestampOpacity)).cgColor
+        }
+
+        CATransaction.commit()
     }
 }

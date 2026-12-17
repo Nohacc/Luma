@@ -389,6 +389,7 @@ final class DropBoxPanelController {
     }
 
     private func handleGlobalMouseDown() {
+        if MediaMonitor.shared.isScrubbing || NotchPanelController.shared.vm.isExpanded { return }
         holdTimer?.invalidate()
         holdTimer = nil
         isTrackingCurrentDrag = false
@@ -400,7 +401,7 @@ final class DropBoxPanelController {
 
     private func handleGlobalMouseDragged() {
         guard AppSettings.shared.enableFloatingDropBox else { return }
-        if NSApp.isActive { return }
+        if NSApp.isActive || MediaMonitor.shared.isScrubbing || NotchPanelController.shared.vm.isExpanded { return }
         if NotchPanelController.shared.vm.isHiddenForFullscreen { return }
 
         let dragPB = NSPasteboard(name: .drag)

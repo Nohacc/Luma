@@ -711,6 +711,7 @@ final class MediaMonitor {
     }
 
     func refreshAll(force: Bool) async {
+        if isScrubbing && !force { return }
         if isFetching {
             if force { pendingForceRefresh = true }
             return
@@ -821,7 +822,9 @@ final class MediaMonitor {
         } else {
             sources.append(safariRunning ? .youtubeSafari : (chromeRunning ? .youtubeChrome : .youtubeSafari))
         }
-        self.availableSources = sources
+        if self.availableSources != sources {
+            self.availableSources = sources
+        }
 
         // If user's preferred source has no active video/track anymore (e.g. went back to YouTube Home),
         // release preferredSource so active player takes over cleanly
