@@ -290,9 +290,10 @@ private final class LyricRowLayer: CALayer {
                 }
             }
 
-            // Center soft feather slightly ahead of `litX` so the current syllable lights up right on the beat!
-            let p0 = max(0.0, min(1.0, Double((litX - feather * 0.30) / w)))
-            let p1 = max(p0, min(1.0, Double((litX + feather * 0.70) / w)))
+            // Align solid-white boundary directly at `litX` with a compact soft leading feather
+            // so words light up right as the vocal hits (never jumping ahead of the singer!).
+            let p0 = max(0.0, min(1.0, Double(litX / w)))
+            let p1 = max(p0, min(1.0, Double((litX + feather * 0.65) / w)))
             strip.opacity = 1.0
             strip.locations = [NSNumber(value: p0), NSNumber(value: p1)]
         }

@@ -122,8 +122,9 @@ final class LyricsService {
         }
     }
 
-    /// Vocal-onset lead matching Spotify's native lyrics timing (compensates CoreAudio output buffer & visual lead).
-    nonisolated static let syncLeadSeconds: Double = 0.50
+    /// Exact audio-pipeline compensation (~100ms) so lines & words light up right ON the beat
+    /// without jumping ahead of the vocals or lagging behind!
+    nonisolated static let syncLeadSeconds: Double = 0.10
 
     func activeLineIndex(at position: Double, duration: Double = 0) -> Int? {
         guard !lines.isEmpty else { return nil }
@@ -657,8 +658,8 @@ final class LyricsService {
             singingSpan = explicitEnd - lineStart
         } else if let nextLineStart, nextLineStart > lineStart + 0.25 {
             let rawGap = nextLineStart - lineStart
-            let naturalMax = max(1.1, Double(matches.count) * 0.30 + 0.28)
-            singingSpan = min(rawGap * 0.84, naturalMax)
+            let naturalMax = max(1.2, Double(matches.count) * 0.33 + 0.30)
+            singingSpan = min(rawGap * 0.86, naturalMax)
         } else {
             singingSpan = max(1.3, Double(matches.count) * 0.28)
         }
