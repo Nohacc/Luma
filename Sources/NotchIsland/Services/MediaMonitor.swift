@@ -60,9 +60,11 @@ final class MediaMonitor {
     private var spotifyObserver: NSObjectProtocol?
     private var appleMusicObserver: NSObjectProtocol?
     private var pollTimer: Timer?
+    private var pollTickCount: Int = 0
     private var progressTimer: Timer?
     private var lastArtworkURL: String? = nil
     private var lastArtworkTrackKey: String? = nil
+    private var inFlightArtworkURLs: Set<String> = []
     private var isFetching = false
     private var pendingForceRefresh = false
     private var selectionGeneration: Int = 0
@@ -71,6 +73,15 @@ final class MediaMonitor {
     private var pendingSeekTask: Task<Void, Never>?
     private var playStateLockUntil: CFAbsoluteTime = 0
     private var lockedIsPlaying: Bool = false
+
+    private static let artworkSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        cfg.timeoutIntervalForRequest = 4.0
+        cfg.waitsForConnectivity = false
+        cfg.urlCache = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 256 * 1024 * 1024)
+        return URLSession(configuration: cfg)
+    }()
 
     private init() {
         setupSpotifyDistributedObserver()
@@ -147,7 +158,11 @@ final class MediaMonitor {
         if dur > 0 { next.duration = dur }
         next.hasActiveTrack = !next.title.isEmpty
 
-        if isScrubbing && !trackChanged && self.state.source == .spotify {
+        if trackChanged {
+            seekLockUntil = 0
+            next.position = positionSec ?? 0
+            next.positionAnchorDate = Date()
+        } else if isScrubbing && self.state.source == .spotify {
             next.position = self.state.position
             next.positionAnchorDate = self.state.positionAnchorDate
         } else if let positionSec {
@@ -220,16 +235,29 @@ final class MediaMonitor {
             }
         }
 
-        // Apply cached artwork immediately (0ms) or fetch AppleScript CDN URL + oEmbed IN PARALLEL!
+        // Apply cached artwork synchronously at 0ms when already in RAM; otherwise fetch via fast local AppleScript (~60ms)!
         if let cachedArt = next.artworkURL, !cachedArt.isEmpty {
-            Task { await loadArtworkIfNeeded(urlString: cachedArt) }
+            if let cached = imageCache[cachedArt] {
+                let trackKey = "\(next.source.rawValue)|\(next.title)|\(next.subtitle)"
+                lastArtworkURL = cachedArt
+                lastArtworkTrackKey = trackKey
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    self.artworkImage = cached.image
+                    self.artworkAccentColor = cached.accent
+                }
+            } else {
+                Task { await loadArtworkIfNeeded(urlString: cachedArt) }
+            }
         }
         let needsArtworkFetch = trackChanged || self.artworkImage == nil || next.artworkURL == nil
         if trackChanged {
-            // Fast local AppleScript fetch (~40ms) gets direct CDN artwork URL + exact duration immediately!
-            Task { await refreshSpotifyMetadataOnly() }
-        }
-        if needsArtworkFetch, let trackID, spotifyTrackArtworkCache[trackID] == nil {
+            Task {
+                await refreshSpotifyMetadataOnly()
+                if self.state.artworkURL == nil, let trackID {
+                    await resolveSpotifyArtworkViaOEmbed(trackID: trackID)
+                }
+            }
+        } else if needsArtworkFetch, let trackID, spotifyTrackArtworkCache[trackID] == nil {
             Task { await resolveSpotifyArtworkViaOEmbed(trackID: trackID) }
         }
     }
@@ -484,13 +512,16 @@ final class MediaMonitor {
     }
 
     private func startTimers() {
-        // Fast 1.2s async poll so YouTube Home <-> Video changes react nearly instantly.
-        // Note: No 0.5s progressTimer mutating `self.state` anymore!
-        // Scrubber (`LiveProgressScrubberView`), Lyrics (`SmoothLyricsView`), and Vinyl ring
-        // interpolate continuously at 60–120fps from `positionAnchorDate` with ZERO parent SwiftUI re-renders!
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+        // Adaptive fast async poll: 0.55s when Dynamic Island or Lock Screen is open (instant YouTube/Spotify reaction),
+        // 1.1s when collapsed to keep background CPU near 0%!
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.refreshAll(force: false)
+                guard let self else { return }
+                self.pollTickCount &+= 1
+                let activelyViewing = NotchPanelController.shared.vm.isExpanded || LockScreenPanelController.shared.isVisible
+                if activelyViewing || (self.pollTickCount % 2 == 0) {
+                    await self.refreshAll(force: false)
+                }
             }
         }
     }
@@ -624,58 +655,90 @@ final class MediaMonitor {
     }
 
     func nextTrack() {
-        let source = state.source
-        Task {
-            switch source {
-            case .spotify:
-                let res = await AsyncOSAScript.run(#"tell application "Spotify" to next track"#)
-                if res.failed { Self.sendSystemMediaKey(Self.NX_KEYTYPE_NEXT) }
-            case .appleMusic:
-                let res = await AsyncOSAScript.run(#"tell application "Music" to next track"#)
-                if res.failed { Self.sendSystemMediaKey(Self.NX_KEYTYPE_NEXT) }
-            case .youtubeSafari:
-                if safariJSBlocked {
-                    Self.sendSystemMediaKey(Self.NX_KEYTYPE_NEXT)
-                } else {
-                    _ = await AsyncOSAScript.run(Self.safariYouTubeControlScript(action: "next"))
-                }
-            case .youtubeChrome:
-                if chromeJSBlocked {
-                    Self.sendSystemMediaKey(Self.NX_KEYTYPE_NEXT)
-                } else {
-                    _ = await AsyncOSAScript.run(Self.chromeYouTubeControlScript(action: "next"))
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(90))
-            await refreshAll(force: true)
-        }
+        stepTrack(next: true)
     }
 
     func previousTrack() {
+        stepTrack(next: false)
+    }
+
+    private func stepTrack(next: Bool) {
         let source = state.source
+        seekLockUntil = 0
         Task {
             switch source {
             case .spotify:
-                let res = await AsyncOSAScript.run(#"tell application "Spotify" to previous track"#)
-                if res.failed { Self.sendSystemMediaKey(Self.NX_KEYTYPE_PREVIOUS) }
+                let cmd = next ? "next track" : "previous track"
+                let script = """
+                tell application "Spotify"
+                    \(cmd)
+                    delay 0.04
+                    set pState to (player state as string)
+                    if pState is "stopped" then return ""
+                    set trkName to name of current track
+                    set artName to artist of current track
+                    set durSec to (duration of current track) / 1000
+                    set posSec to player position
+                    set tid to ""
+                    try
+                        set tid to id of current track
+                    end try
+                    set imgUrl to ""
+                    try
+                        set imgUrl to artwork url of current track
+                    end try
+                    return pState & "|||" & trkName & "|||" & artName & "|||" & posSec & "|||" & durSec & "|||" & imgUrl & "|||" & tid
+                end tell
+                """
+                let res = await AsyncOSAScript.run(script)
+                if res.failed {
+                    Self.sendSystemMediaKey(next ? Self.NX_KEYTYPE_NEXT : Self.NX_KEYTYPE_PREVIOUS)
+                    try? await Task.sleep(for: .milliseconds(90))
+                    await refreshAll(force: true)
+                } else if let parsed = await Self.parseSpotifyResult(res.output) {
+                    applyInstantTrackSwitch(parsed)
+                } else {
+                    await refreshSpotifyMetadataOnly()
+                }
             case .appleMusic:
-                let res = await AsyncOSAScript.run(#"tell application "Music" to previous track"#)
-                if res.failed { Self.sendSystemMediaKey(Self.NX_KEYTYPE_PREVIOUS) }
+                let cmd = next ? "next track" : "previous track"
+                let res = await AsyncOSAScript.run("tell application \"Music\" to \(cmd)")
+                if res.failed { Self.sendSystemMediaKey(next ? Self.NX_KEYTYPE_NEXT : Self.NX_KEYTYPE_PREVIOUS) }
+                try? await Task.sleep(for: .milliseconds(60))
+                await refreshAppleMusicMetadataOnly()
             case .youtubeSafari:
                 if safariJSBlocked {
-                    Self.sendSystemMediaKey(Self.NX_KEYTYPE_PREVIOUS)
+                    Self.sendSystemMediaKey(next ? Self.NX_KEYTYPE_NEXT : Self.NX_KEYTYPE_PREVIOUS)
                 } else {
-                    _ = await AsyncOSAScript.run(Self.safariYouTubeControlScript(action: "prev"))
+                    _ = await AsyncOSAScript.run(Self.safariYouTubeControlScript(action: next ? "next" : "prev"))
                 }
+                try? await Task.sleep(for: .milliseconds(120))
+                await refreshAll(force: true)
             case .youtubeChrome:
                 if chromeJSBlocked {
-                    Self.sendSystemMediaKey(Self.NX_KEYTYPE_PREVIOUS)
+                    Self.sendSystemMediaKey(next ? Self.NX_KEYTYPE_NEXT : Self.NX_KEYTYPE_PREVIOUS)
                 } else {
-                    _ = await AsyncOSAScript.run(Self.chromeYouTubeControlScript(action: "prev"))
+                    _ = await AsyncOSAScript.run(Self.chromeYouTubeControlScript(action: next ? "next" : "prev"))
                 }
+                try? await Task.sleep(for: .milliseconds(120))
+                await refreshAll(force: true)
             }
-            try? await Task.sleep(for: .milliseconds(90))
-            await refreshAll(force: true)
+        }
+    }
+
+    private func applyInstantTrackSwitch(_ nextState: MediaState) {
+        var updated = nextState
+        updated.positionAnchorDate = Date()
+        if updated.title != self.state.title {
+            lastArtworkTrackKey = nil
+        }
+        if updated.source == .spotify {
+            cachedSpotifyState = updated
+        }
+        self.state = updated
+        Task {
+            await loadArtworkIfNeeded(urlString: updated.artworkURL)
+            updateSourceCache(for: updated, artwork: self.artworkImage, accent: self.artworkAccentColor)
         }
     }
 
@@ -774,11 +837,20 @@ final class MediaMonitor {
         let safariRunning = runningApps.contains("com.apple.Safari") && AppSettings.shared.enableYouTubeMonitor
         let chromeRunning = runningApps.contains("com.google.Chrome") && AppSettings.shared.enableYouTubeMonitor
 
-        // Always keep browser YouTube states fresh so YouTube pill dims/lights up immediately!
+        // Poll all active players IN PARALLEL (`async let`) so total wall-clock latency stays ~60–90ms!
+        async let fetchedSpotify: MediaState? = spotifyRunning ? Self.fetchSpotifyState() : nil
+        async let fetchedAppleMusic: (state: MediaState, artKey: String)? = appleMusicRunning ? Self.fetchAppleMusicState() : nil
+        async let fetchedSafari: (state: MediaState?, jsBlocked: Bool) = safariRunning ? Self.fetchSafariYouTubeState() : (nil, false)
+        async let fetchedChrome: (state: MediaState?, jsBlocked: Bool) = chromeRunning ? Self.fetchChromeYouTubeState() : (nil, false)
+
+        let rawSpotify = await fetchedSpotify
+        let rawAppleMusic = await fetchedAppleMusic
+        let rawSafari = await fetchedSafari
+        let rawChrome = await fetchedChrome
 
         var spotifyState: MediaState? = nil
         if spotifyRunning {
-            if let fetched = await Self.fetchSpotifyState() {
+            if let fetched = rawSpotify {
                 var merged = fetched
                 if merged.artworkURL == nil,
                    let cached = cachedSpotifyState,
@@ -800,7 +872,7 @@ final class MediaMonitor {
 
         var appleMusicState: MediaState? = nil
         if appleMusicRunning {
-            if let fetched = await Self.fetchAppleMusicState() {
+            if let fetched = rawAppleMusic {
                 var merged = fetched.state
                 let artKey = fetched.artKey
                 if let cachedArt = appleMusicArtworkCache[artKey] {
@@ -822,10 +894,9 @@ final class MediaMonitor {
 
         var safariState: MediaState? = nil
         if safariRunning {
-            let res = await Self.fetchSafariYouTubeState()
-            safariState = res.state
-            self.safariJSBlocked = res.jsBlocked
-            if let s = res.state, s.hasActiveTrack {
+            safariState = rawSafari.state
+            self.safariJSBlocked = rawSafari.jsBlocked
+            if let s = rawSafari.state, s.hasActiveTrack {
                 updateSourceCache(for: s)
             } else {
                 sourceCache.removeValue(forKey: .youtubeSafari)
@@ -837,10 +908,9 @@ final class MediaMonitor {
 
         var chromeState: MediaState? = nil
         if chromeRunning {
-            let res = await Self.fetchChromeYouTubeState()
-            chromeState = res.state
-            self.chromeJSBlocked = res.jsBlocked
-            if let s = res.state, s.hasActiveTrack {
+            chromeState = rawChrome.state
+            self.chromeJSBlocked = rawChrome.jsBlocked
+            if let s = rawChrome.state, s.hasActiveTrack {
                 updateSourceCache(for: s)
             } else {
                 sourceCache.removeValue(forKey: .youtubeChrome)
@@ -965,15 +1035,16 @@ final class MediaMonitor {
     }
 
     private func preloadImageToCache(urlString: String, forSource source: MediaSource) async {
-        if imageCache[urlString] != nil { return }
+        if imageCache[urlString] != nil || inFlightArtworkURLs.contains(urlString) { return }
         guard let url = URL(string: urlString) else { return }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let img = NSImage(data: data) else { return }
-        let accent = Self.extractVibrantColor(from: img)
-        imageCache[urlString] = (img, accent)
+        inFlightArtworkURLs.insert(urlString)
+        defer { inFlightArtworkURLs.remove(urlString) }
+        guard let (data, _) = try? await Self.artworkSession.data(from: url) else { return }
+        guard let decoded = await Self.decodeArtworkOffMain(data) else { return }
+        imageCache[urlString] = decoded
         if var snap = sourceCache[source], snap.state.artworkURL == urlString {
-            snap.artwork = img
-            snap.accentColor = accent
+            snap.artwork = decoded.image
+            snap.accentColor = decoded.accent
             sourceCache[source] = snap
         }
     }
@@ -998,7 +1069,6 @@ final class MediaMonitor {
         }
 
         // If valid artwork is ALREADY displayed for this exact song, NEVER reload/crossfade it again!
-        // (Fixes Spotify oEmbed 300px URL vs AppleScript 640px URL swapping back-and-forth on Play/Pause!)
         if lastArtworkTrackKey == currentTrackKey && self.artworkImage != nil {
             return
         }
@@ -1010,30 +1080,30 @@ final class MediaMonitor {
             }
             lastArtworkURL = urlString
             lastArtworkTrackKey = currentTrackKey
-            withAnimation(.easeInOut(duration: 0.22)) {
+            withAnimation(.easeInOut(duration: 0.14)) {
                 self.artworkImage = cached.image
                 self.artworkAccentColor = cached.accent
             }
             return
         }
 
-        guard urlString != lastArtworkURL else { return }
-        lastArtworkURL = urlString
-
+        guard !inFlightArtworkURLs.contains(urlString) else { return }
         guard let url = URL(string: urlString) else { return }
+        inFlightArtworkURLs.insert(urlString)
+        defer { inFlightArtworkURLs.remove(urlString) }
+
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            let (data, _) = try await Self.artworkSession.data(from: url)
+            guard let decoded = await Self.decodeArtworkOffMain(data) else { return }
+            imageCache[urlString] = decoded
             // Verify user didn't skip to a newer track while this cover was downloading!
             let latestTrackKey = "\(state.source.rawValue)|\(state.title)|\(state.subtitle)"
-            if let img = NSImage(data: data) {
-                let accent = Self.extractVibrantColor(from: img)
-                imageCache[urlString] = (img, accent)
-                if latestTrackKey == currentTrackKey {
-                    lastArtworkTrackKey = currentTrackKey
-                    withAnimation(.easeInOut(duration: 0.20)) {
-                        self.artworkImage = img
-                        self.artworkAccentColor = accent
-                    }
+            if latestTrackKey == currentTrackKey {
+                lastArtworkURL = urlString
+                lastArtworkTrackKey = currentTrackKey
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    self.artworkImage = decoded.image
+                    self.artworkAccentColor = decoded.accent
                 }
             }
         } catch {
@@ -1041,37 +1111,77 @@ final class MediaMonitor {
         }
     }
 
-    /// Extracts a vibrant dominant accent color from album artwork for the Apple-style equalizer & glow
-    private static func extractVibrantColor(from image: NSImage) -> Color {
-        guard let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff) else {
+    /// Decodes artwork and extracts vibrant accent color off-main-thread via a 16×16 CGContext (<0.3ms, zero TIFF copy!)
+    private nonisolated static func decodeArtworkOffMain(_ data: Data) async -> (image: NSImage, accent: Color)? {
+        let result: (cgImage: CGImage, width: Int, height: Int, accent: Color)? = await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                return nil
+            }
+            let accent = Self.extractVibrantColorFast(from: cgImage)
+            return (cgImage, cgImage.width, cgImage.height, accent)
+        }.value
+        guard let result else { return nil }
+        let img = NSImage(cgImage: result.cgImage, size: NSSize(width: result.width, height: result.height))
+        return (img, result.accent)
+    }
+
+    private nonisolated static func extractVibrantColorFast(from cgImage: CGImage) -> Color {
+        let dim = 16
+        var pixels = [UInt8](repeating: 0, count: dim * dim * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: dim,
+            height: dim,
+            bitsPerComponent: 8,
+            bytesPerRow: dim * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
             return Color(red: 0.25, green: 0.85, blue: 0.55)
         }
-        let stepX = max(1, rep.pixelsWide / 12)
-        let stepY = max(1, rep.pixelsHigh / 12)
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: dim, height: dim))
 
-        var bestColor: NSColor?
+        var bestHue: CGFloat = 0
+        var bestSat: CGFloat = 0
+        var bestBri: CGFloat = 0
         var bestScore: CGFloat = 0
 
-        for y in stride(from: 0, to: rep.pixelsHigh, by: stepY) {
-            for x in stride(from: 0, to: rep.pixelsWide, by: stepX) {
-                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                let sat = c.saturationComponent
-                let bri = c.brightnessComponent
-                let score = sat * (bri > 0.25 && bri < 0.96 ? bri : bri * 0.4)
-                if score > bestScore {
-                    bestScore = score
-                    bestColor = c
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = CGFloat(pixels[i]) / 255.0
+            let g = CGFloat(pixels[i + 1]) / 255.0
+            let b = CGFloat(pixels[i + 2]) / 255.0
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let delta = maxC - minC
+            let bri = maxC
+            let sat = maxC > 0 ? (delta / maxC) : 0
+            let score = sat * (bri > 0.25 && bri < 0.96 ? bri : bri * 0.4)
+            if score > bestScore && delta > 0.001 {
+                var hue: CGFloat
+                if maxC == r {
+                    hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6)
+                } else if maxC == g {
+                    hue = ((b - r) / delta) + 2
+                } else {
+                    hue = ((r - g) / delta) + 4
                 }
+                hue /= 6.0
+                if hue < 0 { hue += 1.0 }
+                bestHue = hue
+                bestSat = sat
+                bestBri = bri
+                bestScore = score
             }
         }
 
-        if let c = bestColor, bestScore > 0.12 {
-            // Boost brightness slightly so it always pops cleanly against pitch-black notch
+        if bestScore > 0.12 {
             let boosted = NSColor(
-                hue: c.hueComponent,
-                saturation: min(1.0, max(0.55, c.saturationComponent * 1.15)),
-                brightness: min(1.0, max(0.72, c.brightnessComponent * 1.15)),
+                hue: bestHue,
+                saturation: min(1.0, max(0.55, bestSat * 1.15)),
+                brightness: min(1.0, max(0.72, bestBri * 1.15)),
                 alpha: 1.0
             )
             return Color(nsColor: boosted)
@@ -1129,7 +1239,11 @@ final class MediaMonitor {
         end tell
         """
         let res = await AsyncOSAScript.run(script)
-        guard let raw = res.output, !raw.isEmpty else { return nil }
+        return await parseSpotifyResult(res.output)
+    }
+
+    private static func parseSpotifyResult(_ raw: String?) async -> MediaState? {
+        guard let raw, !raw.isEmpty else { return nil }
         let parts = raw.components(separatedBy: "|||")
         guard parts.count >= 6 else { return nil }
         let isPlaying = parts[0].lowercased() == "playing"
@@ -1143,7 +1257,7 @@ final class MediaMonitor {
         // If Spotify AppleScript didn't return artwork url, resolve via public oEmbed!
         if artURL == nil, let cleanID = extractSpotifyTrackId(from: trackID),
            let oembedURL = URL(string: "https://open.spotify.com/oembed?url=https://open.spotify.com/track/\(cleanID)") {
-            if let (data, _) = try? await URLSession.shared.data(from: oembedURL),
+            if let (data, _) = try? await artworkSession.data(from: oembedURL),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let thumb = json["thumbnail_url"] as? String, !thumb.isEmpty {
                 artURL = thumb
