@@ -634,8 +634,15 @@ private struct CompactLyricsPanel: View {
                     lineSpacing: 8,
                     horizontalPadding: 2,
                     isActive: isActive,
+                    syncOffset: lyrics.currentTrackOffset,
                     onSeekToSeconds: onSeekToSeconds
                 )
+                .overlay(alignment: .bottomTrailing) {
+                    if isSynced {
+                        LyricsOffsetPillView(lyrics: lyrics, compact: true)
+                            .padding(.bottom, 1)
+                    }
+                }
             }
         }
         .padding(.horizontal, 11)

@@ -31,6 +31,9 @@ final class LyricsService {
     var isWordSynced: Bool = false
     var isLoading: Bool = false
     var notFound: Bool = false
+    /// Per-track manual sync offset in seconds (+ pushes lyrics earlier/forward, - delays lyrics back).
+    /// Persisted automatically per track in UserDefaults so YouTube MVs & alternate masters stay synced!
+    var currentTrackOffset: Double = 0
 
     private struct CachedLyrics {
         let lines: [LyricLine]
@@ -38,10 +41,39 @@ final class LyricsService {
         let wordSynced: Bool
     }
 
+    private let offsetsDefaultsKey = "luma.lyricsTrackOffsets"
+    private var savedOffsets: [String: Double] = [:]
     private var cache: [String: CachedLyrics] = [:]
     private var fetchTask: Task<Void, Never>?
 
-    private init() {}
+    private init() {
+        if let dict = UserDefaults.standard.dictionary(forKey: offsetsDefaultsKey) as? [String: Double] {
+            self.savedOffsets = dict
+        }
+    }
+
+    func nudgeCurrentTrackOffset(by deltaSeconds: Double) {
+        guard !currentTrackKey.isEmpty else { return }
+        let raw = max(-30.0, min(30.0, currentTrackOffset + deltaSeconds))
+        let rounded = (raw * 20.0).rounded() / 20.0
+        currentTrackOffset = abs(rounded) < 0.01 ? 0 : rounded
+        persistCurrentTrackOffset()
+    }
+
+    func resetCurrentTrackOffset() {
+        guard !currentTrackKey.isEmpty else { return }
+        currentTrackOffset = 0
+        persistCurrentTrackOffset()
+    }
+
+    private func persistCurrentTrackOffset() {
+        if abs(currentTrackOffset) < 0.01 {
+            savedOffsets.removeValue(forKey: currentTrackKey)
+        } else {
+            savedOffsets[currentTrackKey] = currentTrackOffset
+        }
+        UserDefaults.standard.set(savedOffsets, forKey: offsetsDefaultsKey)
+    }
 
     func ensureLyrics(title: String, artist: String, duration: Double) {
         let cleanTitle = Self.cleanSongTitle(title)
@@ -58,6 +90,7 @@ final class LyricsService {
         }
 
         currentTrackKey = key
+        currentTrackOffset = savedOffsets[key] ?? 0
         fetchTask?.cancel()
 
         if let cached = cache[key] {
@@ -129,7 +162,7 @@ final class LyricsService {
     func activeLineIndex(at position: Double, duration: Double = 0) -> Int? {
         guard !lines.isEmpty else { return nil }
         if isSynced {
-            let t = position + Self.syncLeadSeconds
+            let t = position + Self.syncLeadSeconds + currentTrackOffset
             var active: Int? = nil
             for (idx, line) in lines.enumerated() {
                 if let lt = line.time, lt <= t {
@@ -150,6 +183,7 @@ final class LyricsService {
     func clear() {
         fetchTask?.cancel()
         currentTrackKey = ""
+        currentTrackOffset = 0
         lines = []
         isSynced = false
         isWordSynced = false
